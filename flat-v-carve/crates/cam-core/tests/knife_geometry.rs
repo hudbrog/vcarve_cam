@@ -1002,7 +1002,6 @@ fn planner_output_exports_through_the_independent_readback() {
         schema_version: 2,
         id: "knife-profile".into(),
         work_offset: "G54".into(),
-        clearance_z_mm: 5.,
         decimal_places: 3,
         program_start_position_mm: None,
         length_compensation: LengthCompensation::MacroManaged,

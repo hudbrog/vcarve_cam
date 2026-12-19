@@ -90,7 +90,7 @@ fn micro_segments_keep_their_direction_and_required_z_at_selected_precision() {
         spindle: 12000.,
     };
     let program = emit(&source, &profile, &[&stage], "combined.ngc", 8.).unwrap();
-    let diagnostic = reader::read(&program.gcode, &profile, &[&stage], 8.)
+    let diagnostic = reader::read(&program.gcode, &profile, &[&stage], 8., 5.)
         .err()
         .unwrap();
     assert_eq!(diagnostic.code, "POST_ROUNDING");

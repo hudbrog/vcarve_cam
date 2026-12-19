@@ -76,7 +76,6 @@ fn field_label(label: &str) -> &str {
         "stepover" => "Stepover (mm)",
         "New machine ID" => "Machine name / ID",
         "Contract reference" => "Tool-change notes / reference",
-        "Configuration clearance" => "Clearance (mm)",
         "Configuration precision" => "Output precision (decimals)",
         "Configuration spinup seconds" => "Spindle spin-up (s)",
         "Configuration blend tolerance" => "Blend tolerance · G64 P (mm)",
@@ -756,31 +755,22 @@ fn machine_form(
     use cam_core::post::{Coolant, LengthCompensation, M6Return, PathControl};
     let key = format!("machine/{}", m.id);
     section(ui, (&key, "general"), "General", true, |ui| {
-        ui.columns(2, |cols| {
-            e.dirty |= select(
-                &mut cols[0],
-                "Work offset",
-                &mut m.work_offset,
-                &[
-                    ("G54", "G54".into()),
-                    ("G55", "G55".into()),
-                    ("G56", "G56".into()),
-                    ("G57", "G57".into()),
-                    ("G58", "G58".into()),
-                    ("G59", "G59".into()),
-                    ("G59.1", "G59.1".into()),
-                    ("G59.2", "G59.2".into()),
-                    ("G59.3", "G59.3".into()),
-                ],
-            );
-            required(
-                &mut cols[1],
-                "Configuration clearance",
-                &format!("{key}/clearance"),
-                &mut m.clearance_z_mm,
-                e,
-            );
-        });
+        e.dirty |= select(
+            ui,
+            "Work offset",
+            &mut m.work_offset,
+            &[
+                ("G54", "G54".into()),
+                ("G55", "G55".into()),
+                ("G56", "G56".into()),
+                ("G57", "G57".into()),
+                ("G58", "G58".into()),
+                ("G59", "G59".into()),
+                ("G59.1", "G59.1".into()),
+                ("G59.2", "G59.2".into()),
+                ("G59.3", "G59.3".into()),
+            ],
+        );
         ui.columns(2, |cols| {
             let mut precision = m.decimal_places as f64;
             required(
@@ -1162,13 +1152,6 @@ impl App {
                     "Work offset",
                     &mut p.work_offset,
                     &["G54", "G55", "G56", "G57", "G58", "G59"].map(|s| (s, s.to_owned())),
-                );
-                required(
-                    ui,
-                    "Configuration clearance",
-                    &format!("{key}/clearance"),
-                    &mut p.clearance_z_mm,
-                    &mut self.resources,
                 );
                 let mut places = p.decimal_places as u32;
                 ui.horizontal(|ui| {

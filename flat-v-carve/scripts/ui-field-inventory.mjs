@@ -7,7 +7,7 @@ const groups=[
  [[0,1,4,47],'Flat V-carve → Shape & depth'],
  [[2,8,9,10,11,12,13,14,51],'Operation → Tool & cutting / passes / entry; cutter geometry also in Job tools'],
  [[3,5,16,17,18,19,20,21,22,46],'Flat V-carve → V-bit; target geometry remains available in Endmill only'],
- [[6,7,30,31,40,41,42,43,44,45],'Stock & work zero; clearance is also currently shared with Machine'],
+ [[6,7,30,31,40,41,42,43,44,45],'Stock & work zero'],
  [[23,25],'Job settings → Planning tolerances'],
  [[26,27,28,29],'Artwork → Placement, scoped by source'],
  [[32,33,38,39],'Machine → Job-wide T/H table; original IDs alias the selected operation tools; drafts keyed by stable job-tool ID'],

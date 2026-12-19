@@ -8,7 +8,7 @@
 
 G54, six decimal places, clockwise spindle, coolant off, zero programmed spin-up dwell, and G64 path blending at P0.05/Q0.05 are editable initial choices. Zero dwell adds no timed wait; spindle-at-speed interlocking or a suitable configured delay is a machine responsibility. The spindle starts after the post-M6 safe-Z lift and before the XY transit, so spin-up overlaps the transit. Feeds/RPM come from the authenticated job, not the profile. The fixture jobs contain synthetic cutting settings. A profile may instead select G61 exact path via `path_control`.
 
-`clearance_z_mm` is above stock **top** and must match the plan. The safe-retract Z and optional startup/fixed return positions use the selected **machine work frame**. With 8 mm stock, a planned depth of 2 mm outputs Z6; a 5 mm planning clearance outputs Z13. Z150 is a G54 work coordinate, not G53 machine Z.
+The plan supplies clearance above the original stock **top**. The safe-retract Z and optional startup/fixed return positions use the selected **machine work frame**. With 8 mm stock, a planned depth of 2 mm outputs Z6 and a 5 mm planning clearance outputs Z13. Z150 is a G54 work coordinate.
 
 The safe-retract contract means the new compensated tool tip is at or below the retract plane and its upward corridor is unobstructed; the XY transit at that plane must also be clear. Initial startup must already be suitable for calling the machine's M6 macro. No motion is emitted with an unknown initial tool before the first M6. Subsequent lowering/transit uses the configured planning clearance.
 

@@ -213,7 +213,6 @@ fn profile(start: Option<cam_core::motion::Position>) -> SequenceProfile {
         schema_version: 2,
         id: "knife-output-profile".into(),
         work_offset: "G54".into(),
-        clearance_z_mm: 5.,
         decimal_places: 3,
         program_start_position_mm: start,
         length_compensation: LengthCompensation::MacroManaged,

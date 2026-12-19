@@ -3,7 +3,6 @@
   "id": "linuxcnc-macro-stock-bottom",
   "work_offset": "G54",
   "z_datum": "stock_bottom",
-  "clearance_z_mm": 5,
   "decimal_places": 6,
   "program_start_position_mm": null,
   "length_compensation": "macro_managed",

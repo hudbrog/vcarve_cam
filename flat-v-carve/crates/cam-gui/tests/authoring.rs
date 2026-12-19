@@ -517,6 +517,8 @@ fn both_modes_generate_and_export_with_one_datum_and_explicit_mappings() {
     doc.job.setup.work_zero.xy = WorkZeroXY::CustomPoint { x_mm: 2., y_mm: 3. };
     doc.job.setup.work_zero.z = WorkZeroZ::StockBottom;
     let mut profile: serde_json::Value = serde_json::from_str(session::PROFILE).unwrap();
+    doc.edit(7, "8".into()).unwrap();
+    profile["clearance_z_mm"] = serde_json::json!(3.0);
     profile["tools"][0]["tool_id"] = serde_json::json!("unrelated-endmill");
     profile["tools"][1]["tool_id"] = serde_json::json!("unrelated-vbit");
     let (applied, _) = session::execute(
@@ -538,16 +540,11 @@ fn both_modes_generate_and_export_with_one_datum_and_explicit_mappings() {
             .is_empty()
     );
     doc.edit(32, "3".into()).unwrap();
+    assert_eq!(doc.job.setup.clearance_above_stock_mm, Some(8.));
+    let machine = doc.job.machine_configuration.clone();
     doc.edit(7, "6".into()).unwrap();
     assert_eq!(doc.job.setup.clearance_above_stock_mm, Some(6.));
-    assert_eq!(
-        doc.job
-            .machine_configuration
-            .as_ref()
-            .unwrap()
-            .clearance_z_mm,
-        Some(6.)
-    );
+    assert_eq!(doc.job.machine_configuration, machine);
     assert!(doc.edit(32, "3.5".into()).is_err());
     doc.edit(32, "3".into()).unwrap();
     // Unused partial finishing text cannot block an endmill-only execution.

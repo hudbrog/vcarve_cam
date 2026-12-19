@@ -147,6 +147,7 @@ pub(super) fn read(
     p: &LinuxCncProfile,
     stages: &[&Stage<'_>],
     offset: f64,
+    clearance_above_stock: f64,
 ) -> Result<Readback> {
     let mut r = Reader::new(text)?;
     r.expect(&[('M', 5.)])?;
@@ -157,7 +158,7 @@ pub(super) fn read(
         motions: vec![],
         clearance_links: 0,
     };
-    let clearance = rounded(p.clearance_z_mm + offset, p.decimal_places);
+    let clearance = rounded(clearance_above_stock + offset, p.decimal_places);
     for stage in stages {
         if previous_stage_end.is_some_and(|s| s.z != clearance) {
             return Err(error(

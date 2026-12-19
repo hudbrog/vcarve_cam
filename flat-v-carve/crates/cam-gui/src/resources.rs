@@ -84,7 +84,6 @@ pub fn new_machine(id: String) -> SequenceProfile {
         schema_version: 2,
         id,
         work_offset: "G54".into(),
-        clearance_z_mm: 5.,
         decimal_places: 3,
         program_start_position_mm: None,
         length_compensation: LengthCompensation::ToolTable,
@@ -296,7 +295,7 @@ impl ResourceCommand {
         }
         if let Some(s) = crate::knife::settings(job) {
             return match self {
-                Self::Machine { .. } => vec![7, 32, 33, 34, 35, 36],
+                Self::Machine { .. } => vec![32, 33, 34, 35, 36],
                 Self::ApplyToolProfile { .. }
                 | Self::SelectLibraryTool { .. }
                 | Self::UseTool { .. } => vec![61, 62, 63, 64, 65, 66, 32, 33],
@@ -410,7 +409,7 @@ impl ResourceCommand {
             }
         }
         if matches!(self, Self::Machine { .. }) {
-            fields.extend([7, 32, 33, 34, 35, 36, 38, 39]);
+            fields.extend([32, 33, 34, 35, 36, 38, 39]);
         }
         fields
     }

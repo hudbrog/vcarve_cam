@@ -918,7 +918,7 @@ impl App {
             ui_widgets::section(ui, "Controller", Some(Icon::Machine));
             self.applied_machine_options(ui, ctx, false);
             if machine.controller == cam_core::post::machine::Controller::Grbl11 {
-                self.numbers(ui, ctx, &[34, 35, 7]);
+                self.numbers(ui, ctx, &[34, 35]);
                 return;
             }
             let table =
@@ -958,15 +958,16 @@ impl App {
             if crate::authoring::active(&self.document.as_ref().unwrap().job, 36) {
                 self.numbers(ui, ctx, &[36]);
             }
-            let advanced = egui::CollapsingHeader::new("Startup, clearance & machine assumptions")
-                .id_salt("applied-machine-advanced").open((!self.search.is_empty() || self.issue_focus.as_deref() == Some(FIELDS[7])).then_some(true))
+            let advanced = egui::CollapsingHeader::new("Startup & machine assumptions")
+                .id_salt("applied-machine-advanced")
+                .open((!self.search.is_empty()).then_some(true))
                 .show(ui, |ui| {
-                    ui.small("Setup owns the work datum. Applying a machine keeps that datum; clearance is shared with Stock & work zero.");
-                    self.numbers(ui, ctx, &[7]);
                     self.applied_machine_contract(ui, machine);
                     if button(ui, "Reusable machine settings", true).clicked() {
                         self.open_resource(ResourcePage::MachineLibrary);
-                        if !self.resources.ready { self.request_resources(ResourceIntent::Load, ctx); }
+                        if !self.resources.ready {
+                            self.request_resources(ResourceIntent::Load, ctx);
+                        }
                     }
                 });
             observe_control("Machine advanced", advanced.header_response.rect);
@@ -1167,6 +1168,33 @@ mod tests {
             include_str!("../../../fixtures/gui3/lettering.svg").into(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn clearance_is_editable_only_in_stock_and_work_zero() {
+        use cam_core::post::machine::MachineProfile;
+        for text in [
+            engine::PROFILE,
+            include_str!("../../../fixtures/gui2/grbl-machine.json"),
+        ] {
+            let profile = MachineProfile::from_json(text).unwrap();
+            let job = crate::resources::ResourceCommand::Machine { profile }
+                .execute(&artwork_job())
+                .unwrap();
+            let mut app = App {
+                document: Some(Document::new(job)),
+                inspector_tab: 1,
+                // Filtering also expands advanced machine settings.
+                search: "clearance".into(),
+                ..Default::default()
+            };
+            let ctx = egui::Context::default();
+            assert!(controls(&mut app, &ctx).contains("Clearance"));
+            app.inspector_tab = 3;
+            let machine = controls(&mut app, &ctx);
+            assert!(machine.contains("Create or choose machine profile"));
+            assert!(!machine.contains("Clearance"));
+        }
     }
 
     #[test]

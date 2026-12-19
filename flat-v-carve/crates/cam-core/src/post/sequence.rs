@@ -39,16 +39,14 @@ pub struct SequenceToolMapping {
     pub length_offset_number: Option<u32>,
 }
 
-/// Generic LinuxCNC export configuration, schema 2. The Z datum is owned by
-/// the job's `setup.work_zero` (never duplicated here) and spindle direction
-/// is owned by the job's assignments (never by the T/H mapping).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+super::machine::machine_settings! {
+/// Generic LinuxCNC export configuration, schema 2. The job setup owns the
+/// work datum and travel clearance. Tool assignments own spindle direction.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SequenceProfile {
     pub schema_version: u32,
     pub id: String,
     pub work_offset: String,
-    pub clearance_z_mm: f64,
     pub decimal_places: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_start_position_mm: Option<crate::motion::Position>,
@@ -70,6 +68,7 @@ pub struct SequenceProfile {
     pub holder: Option<super::HolderSelection>,
     pub coolant: Coolant,
     pub m6: M6Contract,
+}
 }
 
 /// Fully resolved process state for one stage; no unresolved markers remain.
@@ -284,8 +283,6 @@ impl SequenceProfile {
                 "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3"
             )
             || self.decimal_places > 9
-            || !self.clearance_z_mm.is_finite()
-            || self.clearance_z_mm <= 0.
             || !self.spindle_spinup_seconds.is_finite()
             || !(0. ..=3600.).contains(&self.spindle_spinup_seconds)
             || self
@@ -294,7 +291,7 @@ impl SequenceProfile {
         {
             return Err(error(
                 "POST_PROFILE",
-                "invalid profile version, ID, work offset, clearance, precision, dwell or rapid rate",
+                "invalid profile version, ID, work offset, precision, dwell or rapid rate",
             ));
         }
         if let Some(holder) = &self.holder
@@ -411,14 +408,6 @@ pub fn apply_legacy_profile(profile: &LinuxCncProfile, job: &CamJob) -> Result<C
                     ),
                 ));
             }
-        }
-        if let Some(clearance) = job.setup.clearance_above_stock_mm
-            && clearance != profile.clearance_z_mm
-        {
-            return Err(error(
-                "POST_CLEARANCE",
-                "profile clearance differs from the job's setup clearance",
-            ));
         }
     }
     let mut applied = job.clone();
@@ -552,20 +541,14 @@ impl PreparedExecution {
                 ));
             }
         }
-        if let Some(clearance) = plan.setup().clearance_above_stock_mm
-            && clearance != profile.clearance_z_mm
-        {
-            return Err(error(
-                "POST_CLEARANCE",
-                "profile clearance differs from the plan's setup clearance; regenerate with the intended clearance",
-            ));
-        }
         // Work-zero output transform (plan section 6.2): the full selected
         // point, XY anchors included. Machine-profile startup/M6 positions
         // are already expressed in the controller work frame and are never
         // transformed again.
         let work_zero = crate::setup::resolve_work_zero_setup(plan.setup())?;
         let machine_offset = work_zero.output_offset();
+        let clearance_work_z = super::machine::planned_clearance(plan)? - work_zero.z_mm;
+        profile.m6.check_clearance(clearance_work_z)?;
         for value in [machine_offset.0, machine_offset.1, machine_offset.2] {
             if !value.is_finite() || rounded(value, profile.decimal_places) != value {
                 return Err(error(

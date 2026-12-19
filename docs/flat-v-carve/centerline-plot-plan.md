@@ -10,7 +10,7 @@ Operation for a passive pen raised and lowered by the machine's Z axis. The user
 | Stroke order | Follow the stored selection order and the catalogue's vertex order. Show the order in the editor and allow moving a stroke up or down. Preserve the endpoints of open strokes and the start of each closed stroke. Continue drawing when the current end and next start match exactly in setup coordinates. Lift across every gap. Interior crossings preserve the stroke order. |
 | Tool | Assign a passive Pen job tool. Use the existing job-tool identity and machine tool mapping so a plot can run alone or between machining operations. |
 | Pen down | Use a flat drawing surface, initially stock top. Default to contact at that surface. An optional nonnegative compression distance commands additional downward Z travel for a calibrated spring-loaded holder. The operator sets this in millimeters. |
-| Pen up | Use the existing setup clearance above stock for every travel between strokes and for entry and exit. This gives the job and machine profile one clearance value to agree on. |
+| Pen up | Use the job setup clearance above stock for every travel between strokes and for entry and exit. |
 | Feeds | Set XY drawing feed and Z lowering feed independently. Lift vertically to clearance, then use ordinary rapid travel. |
 | Preferred minimum draw move | New plots start at 0.1 mm. The planner joins short segments where the resulting line stays within half the job motion tolerance along the ordered source stroke. Tighter curves and small outlines can retain shorter moves. A value of zero traces every source vertex. Existing jobs use zero until edited. |
 

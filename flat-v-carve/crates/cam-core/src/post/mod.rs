@@ -471,6 +471,11 @@ fn process(
         )).warning());
     }
     let profile = &output_profile;
+    let s = plan
+        .input
+        .endmill_planning
+        .as_ref()
+        .expect("validated planning settings");
     timing.lap("select output precision");
     let groups: Vec<(String, Vec<&Stage<'_>>)> = match layout {
         ProgramLayout::Combined => vec![("combined.ngc".into(), all_stages.iter().collect())],
@@ -501,7 +506,7 @@ fn process(
                     "program filenames/order differ from the expected layout",
                 ));
             }
-            let read = reader::read(&program.gcode, profile, group, offset)?;
+            let read = reader::read(&program.gcode, profile, group, offset, s.clearance_z_mm)?;
             evidence.push(ProgramEvidence {
                 filename: filename.clone(),
                 sha256: format!("{:x}", Sha256::digest(program.gcode.as_bytes())),
@@ -555,7 +560,6 @@ fn process(
         }
     };
     timing.lap("emit and read back");
-    let s = plan.input.endmill_planning.as_ref().unwrap();
     let start = stock_position(
         machine_position(
             Position::new(s.start_xy_mm, s.clearance_z_mm),

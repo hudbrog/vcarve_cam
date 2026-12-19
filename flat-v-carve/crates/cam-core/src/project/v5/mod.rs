@@ -625,13 +625,13 @@ pub struct ConfigurationOrigin {
     pub name: String,
 }
 
+crate::post::machine::machine_settings! {
 /// The one portable applied machine configuration (plan section 22.7). It is
 /// the only object addressed by Setup → Machine, mapping readouts and
 /// export. Preparation fields may stay unset: the H4 resolver turns a
 /// complete snapshot into the validated schema-2 profile required for
 /// export, and an incomplete snapshot never blocks saving the job.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AppliedMachineConfiguration {
     #[serde(
         default,
@@ -648,8 +648,6 @@ pub struct AppliedMachineConfiguration {
     pub origin: ConfigurationOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_offset: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clearance_z_mm: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decimal_places: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -677,6 +675,7 @@ pub struct AppliedMachineConfiguration {
     #[serde(default)]
     pub tools: Vec<AppliedToolMapping>,
 }
+}
 
 impl AppliedMachineConfiguration {
     fn validate(&self) -> Result<()> {
@@ -702,11 +701,6 @@ impl AppliedMachineConfiguration {
                 "unsupported work offset in the applied machine configuration",
             ));
         }
-        number(
-            self.clearance_z_mm,
-            "machine_configuration.clearance_z_mm",
-            true,
-        )?;
         number(
             self.spindle_spinup_seconds,
             "machine_configuration.spindle_spinup_seconds",

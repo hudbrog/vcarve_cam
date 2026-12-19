@@ -94,18 +94,35 @@ pub struct M6Contract {
     pub local_offsets_unused: bool,
     pub tool_offsets_z_only: bool,
 }
+
+impl M6Contract {
+    pub(super) fn check_clearance(&self, clearance_work_z: f64) -> Result<()> {
+        let (name, z) = match self.return_position {
+            M6Return::CallerPosition => return Ok(()),
+            M6Return::FixedPosition { position_mm } => ("M6 return", position_mm.z),
+            M6Return::SafeRetract { z_mm, .. } => ("M6 safe retract", z_mm),
+        };
+        if !z.is_finite() || z < clearance_work_z {
+            return Err(error(
+                "POST_M6_CONTRACT",
+                format!(
+                    "{name} Z{z} must reach at least the job clearance Z{clearance_work_z} in work coordinates"
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+super::machine::machine_settings! {
 /// Separately versioned export configuration. Editable schema-3 job profiles
 /// remain portable; their free-text M6 description is never export authority.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct LinuxCncProfile {
     pub schema_version: u32,
     pub id: String,
     pub work_offset: String,
     pub z_datum: ZDatum,
-    /// Clearance above stock TOP, matching the planner. Emitted Z also
-    /// includes stock thickness when the machine datum is stock bottom.
-    pub clearance_z_mm: f64,
     /// Minimum coordinate precision. Export may increase it through nine
     /// places to preserve motion, recording the effective precision separately.
     pub decimal_places: usize,
@@ -119,6 +136,7 @@ pub struct LinuxCncProfile {
     pub spindle_spinup_seconds: f64,
     pub coolant: Coolant,
     pub m6: M6Contract,
+}
 }
 impl LinuxCncProfile {
     pub fn from_json(text: &str) -> Result<Self> {
@@ -135,14 +153,12 @@ impl LinuxCncProfile {
                 "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3"
             )
             || self.decimal_places > 9
-            || !self.clearance_z_mm.is_finite()
-            || self.clearance_z_mm <= 0.
             || !self.spindle_spinup_seconds.is_finite()
             || !(0. ..=3600.).contains(&self.spindle_spinup_seconds)
         {
             return Err(error(
                 "POST_PROFILE",
-                "invalid profile version, ID, work offset, clearance, precision, or dwell",
+                "invalid profile version, ID, work offset, precision, or dwell",
             ));
         }
         if !self.m6.reviewed
@@ -161,18 +177,17 @@ impl LinuxCncProfile {
             .endmill_planning
             .as_ref()
             .ok_or_else(|| error("POST_PROFILE", "planning clearance is required"))?;
-        if settings.clearance_z_mm != self.clearance_z_mm {
+        let clearance = settings.clearance_z_mm;
+        if !clearance.is_finite() || clearance <= 0. {
             return Err(error(
                 "POST_CLEARANCE",
-                "profile clearance differs from the verified plan; regenerate with the intended clearance",
+                "planning clearance must be positive",
             ));
         }
         // Do not round safety planes or assumed macro/operator positions down.
-        let machine_clearance = super::rounded(
-            self.clearance_z_mm + self.z_offset(input)?,
-            self.decimal_places,
-        );
-        if super::rounded(self.clearance_z_mm, self.decimal_places) != self.clearance_z_mm
+        let machine_clearance =
+            super::rounded(clearance + self.z_offset(input)?, self.decimal_places);
+        if super::rounded(clearance, self.decimal_places) != clearance
             || self
                 .program_start_position_mm
                 .is_some_and(|s| s.z != machine_clearance)
@@ -195,12 +210,6 @@ impl LinuxCncProfile {
         }
         if let M6Return::FixedPosition { position_mm } = self.m6.return_position {
             self.validate_position(position_mm)?;
-            if position_mm.z < machine_clearance {
-                return Err(error(
-                    "POST_M6_CONTRACT",
-                    "M6 must return the compensated tool tip at or above clearance",
-                ));
-            }
         }
         if let M6Return::SafeRetract {
             z_mm,
@@ -208,13 +217,8 @@ impl LinuxCncProfile {
         } = self.m6.return_position
         {
             self.validate_position(Position::new(transit_xy_mm, z_mm))?;
-            if z_mm < machine_clearance {
-                return Err(error(
-                    "POST_M6_CONTRACT",
-                    "safe retract Z must be at or above stock-top clearance in the machine work frame",
-                ));
-            }
         }
+        self.m6.check_clearance(machine_clearance)?;
         if self.tools.len() != 2 {
             return Err(error(
                 "POST_TOOL_MAPPING",

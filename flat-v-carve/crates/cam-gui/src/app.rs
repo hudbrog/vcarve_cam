@@ -1559,7 +1559,7 @@ impl App {
                 };
                 if reply["kind"] == "profile" {
                     raw.raw.retain(|key, _| !key.starts_with("mapping/"));
-                    for field in [7, 32, 33, 34, 35, 36, 38, 39] {
+                    for field in [32, 33, 34, 35, 36, 38, 39] {
                         raw.raw.remove(&raw.key(field));
                     }
                 }

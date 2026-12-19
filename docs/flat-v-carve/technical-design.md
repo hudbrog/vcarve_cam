@@ -316,7 +316,8 @@ Quality acceptance has separate criteria: overcut must stay within the stated nu
 | `Motion` | Explicit start/end XYZ, kind, tool and operation IDs, feed where applicable; linear and supported arc interpolation, plus dwell. |
 | `Plan` | Validated job snapshot including tools, normalized geometry, input fingerprint, engine/dependency versions, ordered operations and motions, tool-change markers. |
 | `VerificationReport` | Passed/failed/inconclusive status, error bounds, overcut/residual findings, locations, and model limitations. |
-| Applied machine configuration | LinuxCNC settings, work offset, clearance plane, tool mapping, length-compensation policy, M6 contract, output precision —**copied into** the document, with no dependency on the file it came from. |
+| Job setup | Stock dimensions, work zero, start XY and travel clearance above the original stock top. |
+| Applied machine configuration | Controller settings, work offset, tool mapping, length-compensation policy, M6 contract and output precision copied into the document with no dependency on the original file. |
 
 There is one document model (schema 5) and no conversion of older documents.
 The [job model](job-model.md) describes structural validation, saveable broken

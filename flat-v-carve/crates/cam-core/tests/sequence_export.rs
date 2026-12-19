@@ -21,7 +21,6 @@ fn sequence_profile(job_tools: &[(&str, u32)]) -> SequenceProfile {
         schema_version: 2,
         id: "test-profile".into(),
         work_offset: "G54".into(),
-        clearance_z_mm: 5.,
         decimal_places: 3,
         program_start_position_mm: None,
         length_compensation: cam_core::post::LengthCompensation::MacroManaged,

@@ -56,6 +56,13 @@ in [technical design](technical-design.md#1-coordinate-and-tolerance-conventions
 
 ## Tools, assignments and heights
 
+**Stock & work zero** owns travel clearance above the original stock top
+(`setup.clearance_above_stock_mm`). New jobs start at 5 mm. Changing this
+height requires regenerating toolpaths. Applying or switching machines
+preserves the height, including an unset value in a draft. Older profiles
+and applied machine snapshots may contain `clearance_z_mm`. Readers ignore
+that field and writers omit it.
+
 A job tool owns cutter geometry/capabilities. An operation assignment owns its
 cutting values and copied profile baseline. Multiple assignments may share one
 job tool without sharing every cutting setting. Library provenance is metadata;

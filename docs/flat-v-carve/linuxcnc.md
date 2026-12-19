@@ -19,9 +19,11 @@ its later cuts ahead of intervening stages.
 
 `SequenceProfile` in `cam-core/src/post/sequence.rs` is the reusable schema-2
 configuration resolved from the document's applied machine snapshot. It owns
-work offset, clearance, output precision, T/H mappings, compensation, path
-control, spindle dwell, coolant and the M6 contract. Work-zero datum belongs to
-the job setup; spindle direction belongs to operation assignments. Optional
+work offset, output precision, T/H mappings, compensation, path control,
+spindle dwell, coolant and the M6 contract. The job setup owns the work
+datum and clearance above stock. Export checks fixed M6 return and safe
+retract heights against that clearance in work coordinates.
+Operation assignments specify spindle direction. Optional
 rapid rate and holder geometry support display simulation, not controller
 timing or authoritative holder-clearance proof.
 

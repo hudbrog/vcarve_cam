@@ -928,14 +928,12 @@ fn tool_application_clears_only_on_tool_change_and_copies_provenance() {
     assert_eq!(error.code, "RESOURCE_COMMAND");
 }
 
-/// A schema-2 sequence profile for application tests; clearance matches the
-/// setup's 5 mm so application is not a clearance conflict.
+/// A reusable schema-2 sequence profile for application tests.
 fn sequence_profile(job_tools: &[(&str, u32)]) -> SequenceProfile {
     SequenceProfile {
         schema_version: 2,
         id: "workbench".into(),
         work_offset: "G54".into(),
-        clearance_z_mm: 5.,
         decimal_places: 3,
         program_start_position_mm: None,
         length_compensation: LengthCompensation::MacroManaged,
@@ -953,6 +951,47 @@ fn sequence_profile(job_tools: &[(&str, u32)]) -> SequenceProfile {
         rapid_rate_mm_min: None,
         coolant: Coolant::Off,
         m6: m6(),
+    }
+}
+
+#[test]
+fn old_machine_clearance_is_ignored_on_apply_and_reopen() {
+    use cam_core::post::machine::MachineProfile;
+    for text in [
+        include_str!("../../../fixtures/gui2/machine.json"),
+        include_str!("../../../fixtures/gui2/grbl-machine.json"),
+    ] {
+        let mut legacy: serde_json::Value = serde_json::from_str(text).unwrap();
+        legacy["clearance_z_mm"] = 3.0.into();
+        let profile = MachineProfile::from_json(&legacy.to_string()).unwrap();
+        assert_eq!(profile, MachineProfile::from_json(text).unwrap());
+        assert!(
+            serde_json::to_value(&profile)
+                .unwrap()
+                .get("clearance_z_mm")
+                .is_none()
+        );
+        legacy["unexpected_field"] = 1.into();
+        assert!(MachineProfile::from_json(&legacy.to_string()).is_err());
+
+        for clearance in [Some(9.5), None] {
+            let mut job = base_job();
+            job.setup.clearance_above_stock_mm = clearance;
+            let applied = v5::machine::apply_profile(&job, &profile, "Workbench")
+                .unwrap()
+                .job;
+            assert_eq!(applied.setup, job.setup);
+            let mut saved = serde_json::to_value(&applied).unwrap();
+            assert!(
+                saved["machine_configuration"]
+                    .get("clearance_z_mm")
+                    .is_none()
+            );
+            saved["machine_configuration"]["clearance_z_mm"] = 2.0.into();
+            let reopened = CamJobV5::from_json(&saved.to_string()).unwrap();
+            assert_eq!(reopened, applied);
+            assert!(!reopened.to_json().unwrap().contains("clearance_z_mm"));
+        }
     }
 }
 
@@ -981,7 +1020,6 @@ fn scenario8_incomplete_snapshot_saves_and_mappings_follow_the_scope() {
             name: "Half applied".into(),
         },
         work_offset: None,
-        clearance_z_mm: None,
         decimal_places: None,
         program_start_position_mm: None,
         length_compensation: None,
@@ -1066,12 +1104,6 @@ fn scenario8_incomplete_snapshot_saves_and_mappings_follow_the_scope() {
     job = set_tool_mapping(&job, "t3", Some(3), None).unwrap().job;
     let error = resolve_sequence_profile(&job, &ReadinessScope::AllEnabled).unwrap_err();
     assert_eq!(error.code, "MACHINE_MAPPING_CONFLICT");
-
-    // Application refuses to override the job's setup clearance silently.
-    let mut conflicting = sequence_profile(&[]);
-    conflicting.clearance_z_mm = 6.;
-    let error = apply_machine_configuration(&job, &conflicting, "Conflict").unwrap_err();
-    assert_eq!(error.code, "MACHINE_CLEARANCE_CONFLICT");
 
     // Mapping commands address real job tools only.
     let error = set_tool_mapping(&job, "ghost", Some(1), None).unwrap_err();

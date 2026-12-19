@@ -439,7 +439,6 @@ fn the_export_emits_expanded_moves_and_verifies_the_dwell_readback() {
         schema_version: 2,
         id: "drill-profile".into(),
         work_offset: "G54".into(),
-        clearance_z_mm: 5.,
         decimal_places: 3,
         program_start_position_mm: None,
         length_compensation: cam_core::post::LengthCompensation::MacroManaged,

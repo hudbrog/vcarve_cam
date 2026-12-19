@@ -94,6 +94,16 @@ fn new_machine_requires_real_contract_details_but_can_be_completed_saved_and_app
     library.machines.push(machine.clone());
     let saved = StoredCatalog::next(None, library).unwrap();
     saved.validate().unwrap();
+    let mut old = serde_json::to_value(&saved).unwrap();
+    assert!(
+        old["snapshot"]["machines"][0]
+            .get("clearance_z_mm")
+            .is_none()
+    );
+    old["snapshot"]["machines"][0]["clearance_z_mm"] = 14.0.into();
+    let reopened: StoredCatalog = serde_json::from_value(old).unwrap();
+    reopened.validate().unwrap();
+    assert_eq!(reopened.snapshot.machines, saved.snapshot.machines);
     let applied = R::Machine { profile: machine }.execute(&job()).unwrap();
     assert_eq!(
         applied.machine_configuration.unwrap().origin.name,
@@ -329,6 +339,7 @@ fn real_resource_values_generate_simulate_export_and_machine_edits_revalidate() 
         catalog(),
     );
     authoring::set_mode(&mut job, cam_core::project::FlatVcarveMode::Combined);
+    job.setup.clearance_above_stock_mm = Some(7.5);
     let mut service = Retained::new();
     let (generated, _) =
         session::execute(&mut service, Command::generate(job.to_json().unwrap())).unwrap();
@@ -353,7 +364,10 @@ fn real_resource_values_generate_simulate_export_and_machine_edits_revalidate() 
         panic!("expected LinuxCNC fixture")
     };
     p.work_offset = "G55".into();
-    job = R::Machine { profile: machine }.execute(&job).unwrap();
+    let apply_machine = R::Machine { profile: machine };
+    assert!(!apply_machine.clear_fields(&job).contains(&7));
+    job = apply_machine.execute(&job).unwrap();
+    assert_eq!(job.setup.clearance_above_stock_mm, Some(7.5));
     let (check, _) = session::execute(
         &mut service,
         Command::validate_plan(job.to_json().unwrap(), handle.clone()),
@@ -381,6 +395,7 @@ fn real_resource_values_generate_simulate_export_and_machine_edits_revalidate() 
     ))
     .unwrap();
     let grbl_job = R::Machine { profile: grbl }.execute(&job).unwrap();
+    assert_eq!(grbl_job.setup, job.setup);
     let (multi, _) = session::execute(
         &mut service,
         Command::Prepare {
@@ -434,6 +449,13 @@ fn real_resource_values_generate_simulate_export_and_machine_edits_revalidate() 
         manifest["profileFingerprint"],
         output["bundle"]["manifest"]["profileFingerprint"]
     );
+    fluidnc.setup.clearance_above_stock_mm = Some(9.);
+    let (check, _) = session::execute(
+        &mut service,
+        Command::validate_plan(fluidnc.to_json().unwrap(), handle.clone()),
+    )
+    .unwrap();
+    assert_eq!(check.report["gui2"]["kind"], "stale");
     let mut bad = job.clone();
     bad.machine_configuration.as_mut().unwrap().tools[1].tool_number = Some(3);
     assert!(

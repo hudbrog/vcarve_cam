@@ -116,12 +116,7 @@ pub fn export_bundle(
             "one or more operations did not generate completely",
         ));
     }
-    if plan.setup().clearance_above_stock_mm != Some(profile.clearance_z_mm) {
-        return Err(error(
-            "POST_CLEARANCE",
-            "Grbl profile clearance differs from planned setup clearance",
-        ));
-    }
+    let clearance_above_stock = super::machine::planned_clearance(plan)?;
     let mut runs = super::machine::stage_runs(plan)?
         .into_iter()
         .map(|run| {
@@ -189,7 +184,7 @@ pub fn export_bundle(
         y: origin.y_mm,
         z: origin.z_mm,
     };
-    let clearance = profile.clearance_z_mm - frame.z;
+    let clearance = clearance_above_stock - frame.z;
     let manual_setup = ManualSetup {
         controller: profile.controller,
         work_offset: profile.work_offset.clone(),
@@ -243,7 +238,14 @@ pub fn export_bundle(
         let mut files = Vec::with_capacity(groups.len());
         let mut retry = false;
         for (index, &(start, end)) in groups.iter().enumerate() {
-            let file = blocks::program(&runs[start..end], profile, frame, places, tolerance);
+            let file = blocks::program(
+                &runs[start..end],
+                profile,
+                frame,
+                clearance,
+                places,
+                tolerance,
+            );
             let gcode = match file {
                 Err(e) if e.code == "POST_PRECISION" && places < 9 => {
                     retry = true;

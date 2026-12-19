@@ -232,7 +232,6 @@ fn automatic_tabs_hold_the_bridge_in_every_deep_pass() {
         schema_version: 2,
         id: "printnc".into(),
         work_offset: "G54".into(),
-        clearance_z_mm: 5.,
         decimal_places: 3,
         program_start_position_mm: None,
         length_compensation: cam_core::post::LengthCompensation::MacroManaged,

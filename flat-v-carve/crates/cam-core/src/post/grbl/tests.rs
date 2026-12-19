@@ -49,7 +49,7 @@ fn the_same_machine_actions_have_the_same_bytes_and_requirements_for_every_produ
             process: process(&intent, &m.stage_id, &profile).unwrap(),
             motions: std::slice::from_ref(m).into(),
         };
-        blocks::program(&[run], &profile, p(0., 0., 0.), 3, 0.0005).unwrap()
+        blocks::program(&[run], &profile, p(0., 0., 0.), 5., 3, 0.0005).unwrap()
     };
     let gcode = generate(&motion);
     let mut other = motion.clone();
@@ -91,7 +91,7 @@ fn the_same_machine_actions_have_the_same_bytes_and_requirements_for_every_produ
         let altered = gcode.replacen(a, b, 1);
         assert_ne!(altered, gcode);
         assert!(
-            blocks::verify(&altered, &runs, &profile, p(0., 0., 0.), 0.0005).is_err(),
+            blocks::verify(&altered, &runs, &profile, p(0., 0., 0.), 5., 0.0005).is_err(),
             "{altered}"
         );
     }
@@ -127,7 +127,7 @@ fn controller_precision_cannot_turn_a_required_move_into_a_stationary_feed() {
         motions: std::slice::from_ref(&m).into(),
     }];
     assert_eq!(
-        blocks::program(&runs, &profile, p(0., 0., 0.), 9, 0.0005)
+        blocks::program(&runs, &profile, p(0., 0., 0.), 5., 9, 0.0005)
             .unwrap_err()
             .code,
         "POST_PRECISION"
@@ -164,12 +164,12 @@ fn pen_positions_meet_both_decimal_and_controller_budgets() {
         motions: std::slice::from_ref(&m).into(),
     }];
     let zero = p(0., 0., 0.);
-    let encoded = blocks::program(&runs, &profile, zero, 6, 0.0000005).unwrap();
+    let encoded = blocks::program(&runs, &profile, zero, 5., 6, 0.0000005).unwrap();
     let changed = encoded.replace("X106.622528", "X106.622538");
     assert_ne!(changed, encoded);
-    assert!(blocks::verify(&changed, &runs, &profile, zero, 0.0000005).is_err());
+    assert!(blocks::verify(&changed, &runs, &profile, zero, 5., 0.0000005).is_err());
     runs[0].pen_xy_budget = Some(0.0000001);
-    assert!(blocks::verify(&encoded, &runs, &profile, zero, 0.0000005).is_err());
+    assert!(blocks::verify(&encoded, &runs, &profile, zero, 5., 0.0000005).is_err());
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn fluidnc_change_forces_reentry_and_restart_even_at_identical_position_and_rpm(
         motions: std::slice::from_ref(&m).into(),
     });
     let zero = p(0., 0., 0.);
-    let code = blocks::program(&runs, &profile, zero, 3, 0.0005).unwrap();
+    let code = blocks::program(&runs, &profile, zero, 5., 3, 0.0005).unwrap();
     assert_eq!(code.matches(" M6\n").count(), 1);
     assert!(code.contains(concat!(
         "G4 P2\nG4 P2\nG0 Z5\nM5\nM9\nT2 M6\n(MSG,T2 - Фреза 2)\nM0\n",
@@ -244,7 +244,7 @@ fn fluidnc_change_forces_reentry_and_restart_even_at_identical_position_and_rpm(
         let changed = code.replacen(a, b, 1);
         assert_ne!(changed, code);
         assert!(
-            blocks::verify(&changed, &runs, &profile, zero, 0.0005).is_err(),
+            blocks::verify(&changed, &runs, &profile, zero, 5., 0.0005).is_err(),
             "{changed}"
         );
     }

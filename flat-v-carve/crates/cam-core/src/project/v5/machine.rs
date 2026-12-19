@@ -45,18 +45,6 @@ pub fn apply_machine_configuration(
     configuration_name: &str,
 ) -> Result<CommandOutcome> {
     profile.validate_shape()?;
-    if let Some(clearance) = job.setup.clearance_above_stock_mm
-        && clearance != profile.clearance_z_mm
-    {
-        return Err(Diagnostic::new(
-            "MACHINE_CLEARANCE_CONFLICT",
-            format!(
-                "configuration clearance {} mm differs from the job setup clearance {clearance} mm",
-                profile.clearance_z_mm
-            ),
-        )
-        .at_stage("machine"));
-    }
     let tools = profile
         .tools
         .iter()
@@ -77,7 +65,6 @@ pub fn apply_machine_configuration(
             name: configuration_name.to_string(),
         },
         work_offset: Some(profile.work_offset.clone()),
-        clearance_z_mm: Some(profile.clearance_z_mm),
         decimal_places: Some(profile.decimal_places),
         program_start_position_mm: profile.program_start_position_mm,
         length_compensation: Some(profile.length_compensation),
@@ -102,17 +89,6 @@ pub fn apply_profile(
         MachineProfile::Grbl(p) => p,
     };
     p.validate()?;
-    if job
-        .setup
-        .clearance_above_stock_mm
-        .is_some_and(|value| value != p.clearance_z_mm)
-    {
-        return Err(Diagnostic::new(
-            "MACHINE_CLEARANCE_CONFLICT",
-            "Grbl profile clearance differs from setup",
-        )
-        .at_stage("machine"));
-    }
     let mut candidate = job.clone();
     candidate.machine_configuration = Some(AppliedMachineConfiguration {
         controller: Controller::Grbl11,
@@ -123,7 +99,6 @@ pub fn apply_profile(
             name: name.into(),
         },
         work_offset: Some(p.work_offset.clone()),
-        clearance_z_mm: Some(p.clearance_z_mm),
         decimal_places: Some(p.decimal_places),
         program_start_position_mm: None,
         length_compensation: None,
@@ -174,7 +149,6 @@ pub fn resolve_profile(job: &CamJobV5, scope: &ReadinessScope) -> Result<Machine
             .work_offset
             .clone()
             .ok_or_else(|| missing("work_offset"))?,
-        clearance_z_mm: c.clearance_z_mm.ok_or_else(|| missing("clearance_z_mm"))?,
         decimal_places: c.decimal_places.ok_or_else(|| missing("decimal_places"))?,
         spindle_spinup_seconds: c
             .spindle_spinup_seconds
@@ -183,17 +157,6 @@ pub fn resolve_profile(job: &CamJobV5, scope: &ReadinessScope) -> Result<Machine
         holder: c.holder.clone(),
         rapid_rate_mm_min: c.rapid_rate_mm_min,
     };
-    if job
-        .setup
-        .clearance_above_stock_mm
-        .is_some_and(|v| v != p.clearance_z_mm)
-    {
-        return Err(Diagnostic::new(
-            "MACHINE_CLEARANCE_CONFLICT",
-            "Grbl profile clearance differs from setup",
-        )
-        .at_stage("machine"));
-    }
     p.validate()?;
     Ok(MachineProfile::Grbl(p))
 }
@@ -252,8 +215,6 @@ pub fn set_tool_mapping(
 ///
 /// * a missing configuration or missing preparation fields never fabricate
 ///   values — the missing field list is reported instead;
-/// * a snapshot clearance disagreeing with the job's setup clearance is a
-///   conflict, not a silent override;
 /// * only tools used by enabled operations in the scope need T numbers (and
 ///   H numbers under tool-table length compensation);
 /// * two active tools mapped to one T number block output;
@@ -273,9 +234,6 @@ pub fn resolve_sequence_profile(job: &CamJobV5, scope: &ReadinessScope) -> Resul
     let mut missing = vec![];
     if configuration.work_offset.is_none() {
         missing.push("work_offset");
-    }
-    if configuration.clearance_z_mm.is_none() {
-        missing.push("clearance_z_mm");
     }
     if configuration.decimal_places.is_none() {
         missing.push("decimal_places");
@@ -301,18 +259,6 @@ pub fn resolve_sequence_profile(job: &CamJobV5, scope: &ReadinessScope) -> Resul
             format!(
                 "the applied machine configuration is incomplete: {} not set",
                 missing.join(", ")
-            ),
-        )
-        .at_stage("machine"));
-    }
-    let clearance = configuration.clearance_z_mm.expect("checked above");
-    if let Some(setup_clearance) = job.setup.clearance_above_stock_mm
-        && setup_clearance != clearance
-    {
-        return Err(Diagnostic::new(
-            "MACHINE_CLEARANCE_CONFLICT",
-            format!(
-                "applied clearance {clearance} mm differs from the job setup clearance {setup_clearance} mm"
             ),
         )
         .at_stage("machine"));
@@ -377,7 +323,6 @@ pub fn resolve_sequence_profile(job: &CamJobV5, scope: &ReadinessScope) -> Resul
         schema_version: SEQUENCE_PROFILE_SCHEMA_VERSION,
         id: configuration.origin.configuration_id.clone(),
         work_offset: configuration.work_offset.clone().expect("checked above"),
-        clearance_z_mm: clearance,
         decimal_places: configuration.decimal_places.expect("checked above"),
         program_start_position_mm: configuration.program_start_position_mm,
         length_compensation,

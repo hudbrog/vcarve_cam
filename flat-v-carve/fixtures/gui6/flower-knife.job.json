@@ -120,7 +120,6 @@
       "name": "gui6-review-machine"
     },
     "work_offset": "G54",
-    "clearance_z_mm": 5.0,
     "decimal_places": 3,
     "length_compensation": "macro_managed",
     "path_control": {

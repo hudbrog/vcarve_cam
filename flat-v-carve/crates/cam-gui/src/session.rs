@@ -986,14 +986,12 @@ pub fn execute(service: &mut Retained, command: Command) -> Result<(SceneMeta, V
         }
         Command::Open { json } => (open(&json)?, json!({"kind":"opened"}), true),
         Command::ApplyProfile { job, json } => {
-            let mut job = open(&job)?;
+            let job = open(&job)?;
             let machine = cam_core::post::machine::MachineProfile::from_json(&json)
                 .map_err(|e| e.to_string())?;
             let profile = v5::machine::apply_profile(&job, &machine, machine.id())
                 .map_err(|e| e.to_string())?;
-            job = profile.job;
-            job.setup.clearance_above_stock_mm = Some(machine.clearance());
-            (job, json!({"kind":"profile"}), true)
+            (profile.job, json!({"kind":"profile"}), true)
         }
         Command::Generate {
             job,

@@ -245,7 +245,6 @@ fn machine_profile(tool_rows: Value) -> Value {
         "schema_version": 2,
         "id": "workbench",
         "work_offset": "G54",
-        "clearance_z_mm": 5.0,
         "decimal_places": 3,
         "program_start_position_mm": null,
         "length_compensation": "macro_managed",

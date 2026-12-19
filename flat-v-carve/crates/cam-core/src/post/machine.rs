@@ -140,8 +140,38 @@ impl GrblToolChange {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Old profiles, library entries and applied snapshots carried a second
+/// clearance. Accept that one key on input only, including when nested in
+/// another document. Keep duplicate and unknown field checks on the wire.
+macro_rules! machine_settings {
+    ($(#[$attr:meta])* pub struct $name:ident {
+        $($(#[$field_attr:meta])* pub $field:ident: $ty:ty,)*
+    }) => {
+        $(#[$attr])*
+        #[derive(serde::Serialize)]
+        pub struct $name {
+            $($(#[$field_attr])* pub $field: $ty,)*
+        }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Wire {
+                    #[serde(rename = "clearance_z_mm")]
+                    _legacy_clearance: Option<f64>,
+                    $($(#[$field_attr])* $field: $ty,)*
+                }
+                let wire = Wire::deserialize(d)?;
+                Ok(Self { $($field: wire.$field,)* })
+            }
+        }
+    };
+}
+pub(crate) use machine_settings;
+
+machine_settings! {
+#[derive(Clone, Debug, PartialEq)]
 pub struct GrblProfile {
     pub controller: Controller,
     #[serde(default, skip_serializing_if = "GrblToolChange::separate_files")]
@@ -149,7 +179,6 @@ pub struct GrblProfile {
     pub schema_version: u32,
     pub id: String,
     pub work_offset: String,
-    pub clearance_z_mm: f64,
     pub decimal_places: usize,
     pub spindle_spinup_seconds: f64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -159,6 +188,19 @@ pub struct GrblProfile {
     pub rapid_rate_mm_min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<HolderSelection>,
+}
+}
+
+pub(super) fn planned_clearance(plan: &dyn SequencePlan) -> Result<f64> {
+    plan.setup()
+        .clearance_above_stock_mm
+        .filter(|z| z.is_finite() && *z > 0.)
+        .ok_or_else(|| {
+            error(
+                "POST_CLEARANCE",
+                "Set a positive clearance in Stock & work zero",
+            )
+        })
 }
 
 impl GrblProfile {
@@ -174,8 +216,6 @@ impl GrblProfile {
                 "G54" | "G55" | "G56" | "G57" | "G58" | "G59"
             )
             || self.decimal_places > 9
-            || !self.clearance_z_mm.is_finite()
-            || self.clearance_z_mm <= 0.
             || !(0. ..=Self::MAX_DWELL_SECONDS).contains(&self.spindle_spinup_seconds)
             || self
                 .rapid_rate_mm_min
@@ -183,7 +223,7 @@ impl GrblProfile {
         {
             return Err(error(
                 "POST_PROFILE",
-                "invalid Grbl 1.1 profile ID, version, work offset, clearance, precision, dwell or rapid rate",
+                "invalid Grbl 1.1 profile ID, version, work offset, precision, dwell or rapid rate",
             ));
         }
         if self.coolant == Coolant::Mist {
@@ -234,12 +274,6 @@ impl MachineProfile {
         match self {
             Self::LinuxCnc(p) => p.id = id,
             Self::Grbl(p) => p.id = id,
-        }
-    }
-    pub fn clearance(&self) -> f64 {
-        match self {
-            Self::LinuxCnc(p) => p.clearance_z_mm,
-            Self::Grbl(p) => p.clearance_z_mm,
         }
     }
 }

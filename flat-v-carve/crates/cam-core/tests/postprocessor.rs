@@ -479,9 +479,12 @@ fn profile_contracts_mapping_clearance_and_numeric_precision_are_required() {
     let mut p = profile();
     p.tools[0].length_offset_number = Some(1);
     assert!(p.validate(job).is_err());
-    let mut p = profile();
-    p.clearance_z_mm = 10.;
-    assert!(p.validate(job).is_err());
+    let mut invalid = job.clone();
+    invalid.endmill_planning.as_mut().unwrap().clearance_z_mm = 0.;
+    assert_eq!(
+        profile().validate(&invalid).unwrap_err().code,
+        "POST_CLEARANCE"
+    );
     let mut p = profile();
     p.decimal_places = 10;
     assert!(p.validate(job).is_err());
@@ -629,9 +632,7 @@ fn fractional_stock_datum_and_clearance_are_decoded_before_stock_verification() 
     job.stock.thickness_mm = Some(8.2);
     job.endmill_planning.as_mut().unwrap().clearance_z_mm = 1.1;
     let plan = plan_combined(&job).unwrap();
-    let mut p = profile();
-    p.clearance_z_mm = 1.1;
-    let result = export_plan(&plan, &p, ProgramLayout::Combined, &options()).unwrap();
+    let result = export_plan(&plan, &profile(), ProgramLayout::Combined, &options()).unwrap();
     assert_eq!(
         result.report.status,
         VerificationStatus::Passed,

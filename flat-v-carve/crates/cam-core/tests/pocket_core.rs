@@ -484,7 +484,6 @@ fn helical_pocket_exports_and_numeric_readback_checks_the_z_arcs() {
         schema_version: 2,
         id: "pocket-test".into(),
         work_offset: "G54".into(),
-        clearance_z_mm: 5.,
         decimal_places: 3,
         program_start_position_mm: None,
         length_compensation: post::LengthCompensation::MacroManaged,

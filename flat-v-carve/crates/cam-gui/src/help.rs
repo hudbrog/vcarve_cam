@@ -115,7 +115,6 @@ pub(super) fn explanation(label: &str) -> Option<&'static str> {
         "Tool changes" => {
             "Separate files allow a fresh Z touch-off for each tool. FluidNC M6 saves one .nc file. Home first and fit T1. Configure m6_macro on the spindle to raise Z and park XY in machine coordinates. The file supplies M0. Resume only with the next tool at the same effective length."
         }
-        "Configuration clearance" => FIELD_HELP[7],
         "Configuration precision" => FIELD_HELP[35],
         "Configuration spinup seconds" => FIELD_HELP[34],
         "Length compensation" | "Job length compensation" => {

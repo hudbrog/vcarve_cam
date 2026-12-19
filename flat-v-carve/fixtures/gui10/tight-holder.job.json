@@ -22,7 +22,6 @@
     }
   ],
   "machine_configuration": {
-    "clearance_z_mm": 5.0,
     "coolant": "off",
     "decimal_places": 3,
     "holder": {

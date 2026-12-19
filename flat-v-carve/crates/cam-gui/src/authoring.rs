@@ -501,11 +501,7 @@ pub fn value_in(job: &CamJobV5, operation_id: &str, field: usize) -> Option<f64>
                 _ => f.stock_slices as f64,
             })
         }
-        7 => job.setup.clearance_above_stock_mm.or_else(|| {
-            job.machine_configuration
-                .as_ref()
-                .and_then(|m| m.clearance_z_mm)
-        }),
+        7 => job.setup.clearance_above_stock_mm,
         6 => job.setup.stock.thickness_mm,
         11 => s?.endmill.spindle_rpm,
         12 | 13 => match &tool_in(job, operation_id, false)?.geometry {
@@ -657,12 +653,7 @@ pub fn set_in(
                 }
             }
         }
-        7 => {
-            job.setup.clearance_above_stock_mm = v;
-            if let Some(m) = &mut job.machine_configuration {
-                m.clearance_z_mm = v;
-            }
-        }
+        7 => job.setup.clearance_above_stock_mm = v,
         11 => {
             settings_mut_in(job, operation_id)
                 .ok_or("This operation is not a Flat V-carve")?

@@ -350,7 +350,6 @@ fn sequence_profile() -> SequenceProfile {
         schema_version: 2,
         id: "printnc".into(),
         work_offset: "G54".into(),
-        clearance_z_mm: 5.,
         decimal_places: 3,
         program_start_position_mm: None,
         length_compensation: cam_core::post::LengthCompensation::MacroManaged,
@@ -378,6 +377,42 @@ fn sequence_profile() -> SequenceProfile {
 fn mixed_plan() -> OperationPlan {
     let job = mixed_job();
     OperationPlan::plan_job(&job, &PlanLimits::default()).unwrap()
+}
+
+#[test]
+fn export_uses_job_clearance_in_work_coordinates_and_checks_m6_retract() {
+    use cam_core::post::{M6Return, grbl, machine::GrblProfile};
+    let mut job = mixed_job();
+    job.operations.truncate(1);
+    job.setup.clearance_above_stock_mm = Some(9.5);
+    let plan =
+        TrustedPlan::from_generated(OperationPlan::plan_job(&job, &PlanLimits::default()).unwrap());
+    // Work zero is at the bottom of 8 mm stock.
+    let grbl: GrblProfile =
+        serde_json::from_str(include_str!("../../../fixtures/gui2/grbl-machine.json")).unwrap();
+    let bundle = grbl::export_bundle(&plan, &grbl, OutputLayout::OneProgram).unwrap();
+    assert_eq!(
+        bundle.manifest.manual_setup.unwrap().clearance_work_z_mm,
+        17.5
+    );
+    assert!(bundle.files[0].gcode.ends_with("G0 Z17.5\nM5\nM9\nM2\n"));
+
+    let mut linux = sequence_profile();
+    let retract = |z_mm| M6Return::SafeRetract {
+        z_mm,
+        transit_xy_mm: Point::new(0., 0.),
+    };
+    linux.m6.return_position = retract(17.);
+    assert_eq!(
+        PreparedExecution::prepare(&plan, &linux).unwrap_err().code,
+        "POST_M6_CONTRACT"
+    );
+    linux.m6.return_position = retract(17.5);
+    let prepared = PreparedExecution::prepare(&plan, &linux).unwrap();
+    let bundle = prepared
+        .export_bundle(&plan, &linux, OutputLayout::OneProgram)
+        .unwrap();
+    assert!(bundle.files[0].gcode.contains("Z17.500"));
 }
 
 #[test]

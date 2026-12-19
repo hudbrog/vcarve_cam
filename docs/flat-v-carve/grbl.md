@@ -1,6 +1,6 @@
 # Grbl 1.1 export
 
-Select **Create Grbl 1.1 machine** in the GUI machine library or apply the example profile from the CLI. Use a three-axis mill configured for spindle mode. The profile selects the work coordinate system (G54–G59), clearance above stock, minimum decimal places, spindle spin-up dwell and coolant. Select flood only on a machine equipped for it. Enable counterclockwise spindle support only if the spindle and wiring provide it. [Grbl configuration](https://github.com/gnea/grbl/wiki/Grbl-v1.1-Configuration)
+Select **Create Grbl 1.1 machine** in the GUI machine library or apply the example profile from the CLI. Use a three-axis mill configured for spindle mode. Set clearance above stock in **Stock & work zero**. The profile selects the work coordinate system (G54–G59), minimum decimal places, spindle spin-up dwell and coolant. Select flood only on a machine equipped for it. Enable counterclockwise spindle support only if the spindle and wiring provide it. [Grbl configuration](https://github.com/gnea/grbl/wiki/Grbl-v1.1-Configuration)
 
 From `flat-v-carve`, these commands export the supplied two-pocket job into a new directory.
 

@@ -52,6 +52,7 @@ fn actions<'a>(
     runs: &'a [Run<'_>],
     profile: &'a GrblProfile,
     zero: Position,
+    clearance: f64,
     mut emit: impl FnMut(Action<'a>, Option<f64>) -> Result<()>,
 ) -> Result<()> {
     let work = |p: Position| Position {
@@ -59,7 +60,6 @@ fn actions<'a>(
         y: p.y - zero.y,
         z: p.z - zero.z,
     };
-    let clearance = profile.clearance_z_mm - zero.z;
     let modes = ["G21 G17 G90 G94", &profile.work_offset];
     for mode in ["M5", "M9"].into_iter().chain(modes) {
         emit(Action::Modal(mode), None)?;
@@ -255,18 +255,19 @@ pub(super) fn program(
     runs: &[Run<'_>],
     profile: &GrblProfile,
     zero: Position,
+    clearance: f64,
     places: usize,
     tolerance: f64,
 ) -> Result<String> {
     let mut result = String::new();
     let mut at = Cursor::default();
-    actions(runs, profile, zero, |a, _| {
+    actions(runs, profile, zero, clearance, |a, _| {
         result.push_str(&encode(a, places, at.at()));
         result.push('\n');
         at.apply(a);
         Ok(())
     })?;
-    verify(&result, runs, profile, zero, tolerance)?;
+    verify(&result, runs, profile, zero, clearance, tolerance)?;
     Ok(result)
 }
 
@@ -447,6 +448,7 @@ pub(super) fn verify(
     runs: &[Run<'_>],
     profile: &GrblProfile,
     zero: Position,
+    clearance: f64,
     tolerance: f64,
 ) -> Result<()> {
     let mut lines = gcode.lines().enumerate();
@@ -456,7 +458,7 @@ pub(super) fn verify(
     let near = |a: f64, b: f64| (a - b).abs() <= tol;
     let point = |a: Position, b: Position| near(a.x, b.x) && near(a.y, b.y) && near(a.z, b.z);
     let scalar = |a: f64, b: f64| (a - b).abs() <= b.abs() * 1e-6 && (b == 0. || a > 0.);
-    actions(runs, profile, zero, |want, pen_xy_budget| {
+    actions(runs, profile, zero, clearance, |want, pen_xy_budget| {
         let (index, line) = lines.next().ok_or_else(subset)?;
         let got = decode(line, actual.at())?;
         let xy_matches = |x: f64, y: f64, u: f64, v: f64| {
