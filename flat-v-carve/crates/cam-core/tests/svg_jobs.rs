@@ -543,7 +543,7 @@ fn compound_fill_uses_the_remaining_grid_precision_without_merging_close_islands
     assert_eq!(g.chains.len(), 3);
     assert_eq!(g.components.len(), 2);
     for (mapped, source) in g.components.iter().zip(&g.sources) {
-        assert_eq!(mapped.selected_region_ids, [source.id.clone()]);
+        assert_eq!(mapped.selected_region_ids, std::slice::from_ref(&source.id));
         assert_eq!(mapped.source_ids, ["parts"]);
         assert_eq!(mapped.geometry.rings_mm(), source.geometry.rings_mm());
     }
