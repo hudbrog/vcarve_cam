@@ -470,8 +470,9 @@ impl Viewport {
         // Draw the live operation selection after the scene and stock. Scene
         // geometry can be shared by several catalogues and retained across
         // edits; neither its draw order nor its old selection owns this signal.
+        let selection: std::collections::HashSet<_> = self.artwork.selected.iter().collect();
         let selected = |reference: &GeometryRef| {
-            self.artwork.selected.contains(reference)
+            selection.contains(reference)
                 && !self.artwork.hidden.contains(&reference.artwork_item_id.0)
         };
         let highlight = egui::Stroke::new(2.5, Color32::from_rgb(64, 204, 217));
@@ -501,8 +502,36 @@ impl Viewport {
                 outline(ring, true);
             }
         }
-        for chain in self.knife_chains.iter().filter(|c| selected(&c.reference)) {
-            outline(&chain.vertices, chain.closed);
+        let selected_chains = self.knife_chains.iter().filter(|c| selected(&c.reference));
+        if selected_chains
+            .clone()
+            .map(|c| c.vertices.len())
+            .sum::<usize>()
+            <= 32_768
+        {
+            for chain in selected_chains {
+                outline(&chain.vertices, chain.closed);
+            }
+        } else if self.gpu && !self.gpu_unavailable {
+            // The scene packs component rings first, followed by one range per
+            // chain in catalogue order. Adjacent selections share a draw call.
+            if let Some(spans) = scene.meta.report["gui2"]["artworkSpans"].as_array()
+                && let Some(start) = spans.len().checked_sub(self.knife_chains.len())
+            {
+                let ranges = render::draw_ranges(
+                    self.knife_chains
+                        .iter()
+                        .zip(&spans[start..])
+                        .filter(|(chain, _)| selected(&chain.reference))
+                        .filter_map(|(_, span)| {
+                            Some(span[1].as_u64()? as u32..span[2].as_u64()? as u32)
+                        }),
+                );
+                painter.add(eframe::egui_wgpu::Callback::new_paint_callback(
+                    rect,
+                    render::ChainHighlight(ranges),
+                ));
+            }
         }
         for contour in self
             .profile_contours

@@ -789,6 +789,7 @@ dependencies = [
  "cam-sketch-solver",
  "eframe",
  "egui",
+ "flate2",
  "getrandom 0.3.4",
  "image",
  "js-sys",

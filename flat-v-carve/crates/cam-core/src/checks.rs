@@ -198,6 +198,7 @@ fn check_plots(
                 settings,
                 catalogue.as_ref().unwrap(),
                 clearance,
+                job.tolerances.motion_tolerance_mm,
                 &plan.motions[s.motion_range.0..s.motion_range.1],
             ),
             _ => Err(Diagnostic::new(

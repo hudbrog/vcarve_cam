@@ -13,12 +13,12 @@ use std::cell::RefCell;
 pub const PROTOCOL: &str = "gui2-retained-5";
 pub const FLOWER: &str = include_str!("../../../fixtures/gui2/flower.job.json");
 pub const PROFILE: &str = include_str!("../../../fixtures/gui2/machine.json");
-/// Motions one retained execution may publish to the display.
+/// Motion bound for uncompressed interactive previews. Native passive plots
+/// also use a bounded, losslessly compressed scene.
 ///
 /// The whole execution travels to the display process as one payload: the
 /// motion section (two 28-byte vertices per motion) plus the replayable motion
-/// stream (64 bytes per motion: kind, stage, interpolation, tool, feed and the
-/// six coordinates) is 120 bytes per motion, and the bounded stock
+/// stream (88 bytes per motion, including arc data) is 144 bytes per motion, and the bounded stock
 /// display grids transport at most 64 MiB of stock for physical presets
 /// (their checkpoint ladder stays in the worker). The native worker refuses a
 /// response above 128 MB. The 250,000-motion display bound leaves room for
@@ -164,6 +164,8 @@ pub enum Command {
         scope: GenerateScope,
         #[serde(default)]
         preset: crate::stock_preview::DisplayPreset,
+        #[serde(default)]
+        have_artwork: Option<String>,
     },
     Prepare {
         job: String,
@@ -213,6 +215,7 @@ impl Command {
             job: job.into(),
             scope: GenerateScope::AllEnabled,
             preset: crate::stock_preview::DisplayPreset::Standard,
+            have_artwork: None,
         }
     }
     /// Generate at the display resolution the session asked for.
@@ -224,6 +227,7 @@ impl Command {
             job: job.into(),
             scope: GenerateScope::AllEnabled,
             preset,
+            have_artwork: None,
         }
     }
     /// An artwork command for the whole job (the operation-scoped selection
@@ -991,7 +995,12 @@ pub fn execute(service: &mut Retained, command: Command) -> Result<(SceneMeta, V
             job.setup.clearance_above_stock_mm = Some(machine.clearance());
             (job, json!({"kind":"profile"}), true)
         }
-        Command::Generate { job, scope, preset } => {
+        Command::Generate {
+            job,
+            scope,
+            preset,
+            have_artwork,
+        } => {
             let job = open(&job)?;
             if job.operations.is_empty() {
                 return Err("Add an operation before generating".into());
@@ -1024,14 +1033,24 @@ pub fn execute(service: &mut Retained, command: Command) -> Result<(SceneMeta, V
                 .ok_or("Missing retained plan handle")?;
             let retained = service.generated_plan(handle).map_err(|e| e.to_string())?;
             let plan = retained.trusted.plan();
-            admit_motions(plan.motions.len())?;
+            // Native plot scenes can use the bounded compressed mailbox.
+            if cfg!(target_arch = "wasm32")
+                || !plan
+                    .stages
+                    .iter()
+                    .all(|s| s.role == cam_core::sequence::StageRole::Plot)
+            {
+                admit_motions(plan.motions.len())?;
+            }
+            let artwork =
+                crate::artwork_cache::reply_includes_artwork(&job, have_artwork.as_deref());
             let mut result = scene(
                 &job,
                 plan,
                 json!({"kind":"generated", "handle":handle, "scope":scope,
                 "checks":retained.checks, "generationIssues":plan.generation_diagnostics, "executionFingerprint":plan.execution_fingerprint, "retained":reply["retained"]}),
                 preset,
-                true,
+                artwork,
             )?;
             let scene = crate::compute::Scene {
                 meta: result.0.clone(),
@@ -1218,6 +1237,9 @@ fn reuse_generated_scene(
                     .is_some_and(|scene| scene.answers(&artwork_key, job, scope, preset))
         })?;
         let scene = display.scene.as_ref()?;
+        if artwork_fields && scene.meta.report["gui2"]["chains"].is_null() {
+            return None;
+        }
         let mut meta = scene.meta.clone();
         let gui2 = &mut meta.report["gui2"];
         gui2["kind"] = json!("revalidated");

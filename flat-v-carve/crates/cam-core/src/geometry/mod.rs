@@ -1,4 +1,5 @@
 //! Millimeter geometry. Dependency containers and graph handles stay in adapters.
+mod filled_tree;
 mod polygon;
 pub(crate) mod precision;
 mod query;

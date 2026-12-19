@@ -505,7 +505,11 @@ pub fn import_svg(
         Ok((grid, source_grid))
     };
     let (mut grid, mut source_grid) = grid_pair(initial_grid)?;
-    let (sources, diagnostics) = loop {
+    let ResolvedFills {
+        sources,
+        diagnostics,
+        single_shape,
+    } = loop {
         match resolve_fills(&reader.shapes, &page_paths, placement, source_grid, grid) {
             Ok(fills) => break fills,
             Err(d)
@@ -518,11 +522,33 @@ pub fn import_svg(
                             | "SVG_PLACEMENT_TOPOLOGY"
                     ) =>
             {
-                // Retry the same flattened paths on the next decimal grid. Both
-                // coordinate ranges must fit before attempting another arrangement.
-                let next = Grid::with_scale(grid.tolerance_mm(), extent, grid.scale() * 10.)
-                    .and_then(grid_pair);
-                let Ok(pair) = next else { return Err(d) };
+                let setup_grid = |scale| Grid::with_scale(grid.tolerance_mm(), extent, scale);
+                // Near the coordinate limit the next decimal grid may not fit.
+                // For an identity placement a common lattice also avoids rounding
+                // the already-resolved source boundaries a second time.
+                let next = setup_grid(grid.scale() * 10.)
+                    .and_then(grid_pair)
+                    .ok()
+                    .or_else(|| {
+                        if placement.0 == Matrix::ID.0 {
+                            [1., 2., 1.25]
+                                .into_iter()
+                                .map(|factor| source_grid.scale() * factor)
+                                .filter(|&scale| scale > grid.scale())
+                                .find_map(|scale| {
+                                    Some((
+                                        setup_grid(scale).ok()?,
+                                        Grid::with_scale(source_tolerance, page_extent, scale)
+                                            .ok()?,
+                                    ))
+                                })
+                        } else {
+                            [2., 1.25].into_iter().find_map(|factor| {
+                                setup_grid(grid.scale() * factor).and_then(grid_pair).ok()
+                            })
+                        }
+                    });
+                let Some(pair) = next else { return Err(d) };
                 (grid, source_grid) = pair;
             }
             Err(d) => return Err(d),
@@ -601,6 +627,45 @@ pub fn import_svg(
         ));
     }
     let selected_sources: Vec<_> = sources.iter().filter(|s| unique.contains(&s.id)).collect();
+    let (selected, components) =
+        if let Some(region) = single_shape.filter(|_| selected_sources.len() == sources.len()) {
+            // These are exactly the components extracted from this validated tree.
+            // Their holes and owners are already known, including nested islands.
+            let mapped = sources
+                .iter()
+                .map(|s| MappedComponent {
+                    geometry: s.geometry.clone(),
+                    selected_region_ids: vec![s.id.clone()],
+                    source_ids: vec![s.source_id.clone()],
+                })
+                .collect();
+            (region, mapped)
+        } else {
+            union_selection(grid, &selected_sources)?
+        };
+    let bounds = Bounds::of(&selected);
+    Ok(NormalizedGeometry {
+        page_width_mm: width,
+        page_height_mm: height,
+        flattening_bound_mm: options.geometry_tolerance_mm / 4.,
+        source_grid,
+        source_snap_bound_mm: source_grid.snap_bound_mm() * options.placement.scale,
+        grid,
+        sources,
+        chains,
+        points,
+        selected_region_ids: selection,
+        selected,
+        components,
+        bounds,
+        diagnostics: reader.diagnostics,
+    })
+}
+
+fn union_selection(
+    grid: Grid,
+    selected_sources: &[&SourceComponent],
+) -> Result<(Region, Vec<MappedComponent>)> {
     let selected = Region::union_all(
         grid,
         &selected_sources
@@ -645,23 +710,13 @@ pub fn import_svg(
             source_ids: source_ids.into_iter().collect(),
         });
     }
-    let bounds = Bounds::of(&selected);
-    Ok(NormalizedGeometry {
-        page_width_mm: width,
-        page_height_mm: height,
-        flattening_bound_mm: options.geometry_tolerance_mm / 4.,
-        source_grid,
-        source_snap_bound_mm: source_grid.snap_bound_mm() * options.placement.scale,
-        grid,
-        sources,
-        chains,
-        points,
-        selected_region_ids: selection,
-        selected,
-        components,
-        bounds,
-        diagnostics: reader.diagnostics,
-    })
+    Ok((selected, components))
+}
+
+struct ResolvedFills {
+    sources: Vec<SourceComponent>,
+    diagnostics: Vec<Diagnostic>,
+    single_shape: Option<Region>,
 }
 
 fn resolve_fills(
@@ -670,13 +725,18 @@ fn resolve_fills(
     placement: Matrix,
     source_grid: Grid,
     grid: Grid,
-) -> Result<(Vec<SourceComponent>, Vec<Diagnostic>)> {
+) -> Result<ResolvedFills> {
     let mut sources = vec![];
     let mut diagnostics = vec![];
-    Region::check_snapping(source_grid, page_paths)?;
+    if shapes.len() > 1 {
+        // The per-shape fill check below already covers contacts within a shape.
+        Region::check_snapping(source_grid, page_paths)?;
+    }
+    let same_lattice = placement.0 == Matrix::ID.0 && source_grid.scale() == grid.scale();
+    let mut single_shape = None;
     let mut placed_paths = vec![];
     for shape in shapes {
-        let region = Region::from_filled_paths(source_grid, &shape.rings, shape.rule)
+        let mut region = Region::from_filled_paths(source_grid, &shape.rings, shape.rule)
             .map_err(|d| d.source(&shape.id))?;
         for d in region.diagnostics() {
             diagnostics.push(d.clone().source(&shape.id));
@@ -684,25 +744,34 @@ fn resolve_fills(
         if region.rings().is_empty() {
             return Err(error("SVG_EMPTY_FILL","fill resolution produced no area; remove intentionally cancelling contours or use a finer precision").source(&shape.id));
         }
+        if same_lattice {
+            // Only the tolerance metadata changes; every integer vertex is already in setup space.
+            region.grid = grid;
+        }
         // IDs are assigned in page coordinates, before rotating/moving the workpiece.
         for (index, page_component) in region.components().into_iter().enumerate() {
-            let rings: Vec<Vec<_>> = page_component
-                .rings_mm()
-                .iter()
-                .map(|ring| ring.iter().map(|&p| placement.apply(p)).collect())
-                .collect();
-            let geometry = Region::from_filled_paths(grid, &rings, WindingRule::Nonzero)
-                .map_err(|d| d.source(&shape.id))?;
-            if geometry.component_count() != 1
-                || geometry.hole_count() != page_component.hole_count()
-            {
-                return Err(error(
-                    "SVG_PLACEMENT_TOPOLOGY",
-                    "placement snapping changed component or hole topology",
-                )
-                .source(&shape.id));
-            }
-            placed_paths.extend(rings);
+            let geometry = if same_lattice {
+                page_component
+            } else {
+                let rings: Vec<Vec<_>> = page_component
+                    .rings_mm()
+                    .iter()
+                    .map(|ring| ring.iter().map(|&p| placement.apply(p)).collect())
+                    .collect();
+                let geometry = Region::from_filled_paths(grid, &rings, WindingRule::Nonzero)
+                    .map_err(|d| d.source(&shape.id))?;
+                if geometry.component_count() != 1
+                    || geometry.hole_count() != page_component.hole_count()
+                {
+                    return Err(error(
+                        "SVG_PLACEMENT_TOPOLOGY",
+                        "placement snapping changed component or hole topology",
+                    )
+                    .source(&shape.id));
+                }
+                placed_paths.extend(rings);
+                geometry
+            };
             sources.push(SourceComponent {
                 id: format!("{}::{index}", shape.id),
                 source_id: shape.id.clone(),
@@ -712,9 +781,16 @@ fn resolve_fills(
                 geometry,
             });
         }
+        if same_lattice && shapes.len() == 1 {
+            single_shape = Some(region);
+        }
     }
     Region::check_snapping(grid, &placed_paths)?;
-    Ok((sources, diagnostics))
+    Ok(ResolvedFills {
+        sources,
+        diagnostics,
+        single_shape,
+    })
 }
 
 pub(super) fn number(s: &str) -> Result<f64> {

@@ -417,7 +417,11 @@ pub fn execute(command: CollectionCommand) -> Result<Value> {
         CollectionCommand::Plan { job, scope } => {
             let job = parse_job(&job)?;
             let readiness = scope.readiness();
-            let plan = OperationPlanV5::plan_job_v5(&job, &readiness, &PlanLimits::default())?;
+            let plan = OperationPlanV5::plan_job_v5(
+                &job,
+                &readiness,
+                &PlanLimits::for_scope(&job, &readiness)?,
+            )?;
             let checks = check_plan_v5(&plan)?;
             Ok(json!({
                 "summary": plan_summary(&plan, &checks),
@@ -428,8 +432,12 @@ pub fn execute(command: CollectionCommand) -> Result<Value> {
         }
         CollectionCommand::Motions { job, scope, offset } => {
             let job = parse_job(&job)?;
-            let plan =
-                OperationPlanV5::plan_job_v5(&job, &scope.readiness(), &PlanLimits::default())?;
+            let readiness = scope.readiness();
+            let plan = OperationPlanV5::plan_job_v5(
+                &job,
+                &readiness,
+                &PlanLimits::for_scope(&job, &readiness)?,
+            )?;
             Ok(json!({
                 "motions": motion_page(&plan, offset)?,
                 "scope": scope,

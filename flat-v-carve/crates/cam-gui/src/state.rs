@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const FIELDS: [&str; 128] = [
+pub const FIELDS: [&str; 129] = [
     "Maximum depth",
     "Wall allowance",
     "Roughing feed",
@@ -137,6 +137,7 @@ pub const FIELDS: [&str; 128] = [
     "Helix radius",
     "Pen compression",
     "Closure gap",
+    "Preferred minimum draw move",
 ];
 
 /// Fields whose raw text belongs to one qualified geometry reference rather

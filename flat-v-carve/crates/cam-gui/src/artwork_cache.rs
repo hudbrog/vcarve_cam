@@ -57,6 +57,20 @@ fn resolve_item(item: &v5::ArtworkItem) -> Result<Arc<v5::artwork::ItemCatalogue
     Ok(resolved)
 }
 
+/// A new single-SVG document already resolved its only item during import.
+pub(crate) fn remember_import(
+    item: &v5::ArtworkItem,
+    catalogue: v5::artwork::ItemCatalogue,
+) -> Result<(), String> {
+    let key = item_key(item)?;
+    ITEMS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.clear();
+        cache.insert(key, Arc::new(catalogue));
+    });
+    Ok(())
+}
+
 /// Cached [`v5::artwork::inspect_artwork`]: the same combined catalogue for
 /// the same artwork state, resolved once per item instead of once per
 /// reading. Error reporting matches the core resolution.

@@ -29,6 +29,15 @@ pub fn page_stock(item: &ArtworkItem) -> Result<crate::project::RectXY> {
             )
         }
     };
+    placed_page_stock(item, origin, width, height)
+}
+
+fn placed_page_stock(
+    item: &ArtworkItem,
+    origin: Point,
+    width: f64,
+    height: f64,
+) -> Result<crate::project::RectXY> {
     let mut min = [f64::INFINITY; 2];
     let mut max = [f64::NEG_INFINITY; 2];
     for (x, y) in [(0., 0.), (width, 0.), (0., height), (width, height)] {
@@ -50,6 +59,25 @@ pub fn page_stock(item: &ArtworkItem) -> Result<crate::project::RectXY> {
 
 /// A new schema-5 document holding exactly this artwork.
 pub fn from_svg(filename: String, svg: String, geometry_tolerance_mm: f64) -> Result<CamJobV5> {
+    Ok(import_document(filename, svg, geometry_tolerance_mm)?.0)
+}
+
+/// Import the same document together with the catalogue used by the workspace.
+pub fn from_svg_with_catalogue(
+    filename: String,
+    svg: String,
+    geometry_tolerance_mm: f64,
+) -> Result<(CamJobV5, artwork::ItemCatalogue)> {
+    let (job, catalogue) = import_document(filename, svg, geometry_tolerance_mm)?;
+    let item = artwork::qualify_catalogue(&job.artwork[0], Ok(catalogue))?;
+    Ok((job, item))
+}
+
+fn import_document(
+    filename: String,
+    svg: String,
+    geometry_tolerance_mm: f64,
+) -> Result<(CamJobV5, crate::contours::ContourCatalogue)> {
     if !geometry_tolerance_mm.is_finite() || geometry_tolerance_mm <= 0. {
         return Err(error(
             "PROJECT_PARAMETER",
@@ -73,17 +101,21 @@ pub fn from_svg(filename: String, svg: String, geometry_tolerance_mm: f64) -> Re
     // interpretation and unsupported content are resolved there, so a source
     // without usable geometry is refused by the importer rather than by a gate
     // shaped around one operation kind.
-    let catalogue = artwork::resolve_artwork_item(&item)?;
-    if let Some(message) = catalogue.import_error {
-        return Err(error("SVG_IMPORT", message));
-    }
+    let imported =
+        artwork::materialize_item(&item, None).map_err(|e| error("SVG_IMPORT", e.message))?;
+    let stock = placed_page_stock(
+        &item,
+        Point::new(0., 0.),
+        imported.geometry.page_width_mm,
+        imported.geometry.page_height_mm,
+    )?;
     let job = CamJobV5 {
         schema_version: 5,
         name: filename,
         setup: SetupSettings {
             stock: StockSetup {
                 thickness_mm: Some(18.),
-                xy: Some(page_stock(&item)?),
+                xy: Some(stock),
             },
             clearance_above_stock_mm: Some(5.),
             start_xy_mm: Some(Point::new(0., 0.)),
@@ -102,5 +134,5 @@ pub fn from_svg(filename: String, svg: String, geometry_tolerance_mm: f64) -> Re
         machine_configuration: None,
     };
     job.validate_structure()?;
-    Ok(job)
+    Ok((job, imported.catalogue))
 }

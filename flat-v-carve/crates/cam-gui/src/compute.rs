@@ -3,6 +3,9 @@
 //! A scene leaves the compute worker as a small metadata document
 //! plus one binary payload (see `pages`). Motion geometry and stock cells are
 //! never serialized into the metadata document.
+#[cfg(not(target_arch = "wasm32"))]
+mod native_preview;
+
 use crate::pages::{
     Builder, Payload, SECTION_CONTOUR, SECTION_MOTIONS, SECTION_SIM, SECTION_STOCK,
 };
@@ -14,6 +17,8 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 pub const PROTOCOL: &str = "cam-gui-retained-5";
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const MAX_WORKER_BYTES: usize = 128_000_000;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
     /// Boxed so the request envelope stays small; the serialized frame is
@@ -186,13 +191,31 @@ pub fn metadata_document(result: &Result<SceneMeta, String>) -> Result<Vec<u8>, 
     serde_json::to_vec(result).map_err(|e| e.to_string())
 }
 
-/// The complete worker message: `u32 metadata length | metadata | payload`.
+/// Frame the metadata and payload. A large artwork-only native reply carries
+/// the same frame losslessly compressed to fit the mailbox.
 pub fn worker_message(request: Request) -> Result<Vec<u8>, String> {
     let (result, payload) = run_framed(request);
-    Ok(crate::pages::frame_message(
-        &metadata_document(&result)?,
-        &payload,
-    ))
+    let metadata = metadata_document(&result)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if result.as_ref().is_ok_and(|m| {
+        (m.contour_vertices > 0 && m.motions == 0 && m.stock.is_none() && m.sim.is_none())
+            || m.report["gui2"]["stageRoles"]
+                .as_array()
+                .is_some_and(|stages| {
+                    !stages.is_empty() && stages.iter().all(|s| s["role"] == "plot")
+                })
+    }) && 4 + metadata.len() + payload.len() > MAX_WORKER_BYTES
+    {
+        drop(result);
+        return match native_preview::encode(&metadata, &payload) {
+            Ok(bytes) => Ok(bytes),
+            Err(error) => Ok(crate::pages::frame_message(
+                &metadata_document(&Err(error))?,
+                &[],
+            )),
+        };
+    }
+    Ok(crate::pages::frame_message(&metadata, &payload))
 }
 
 /// Parent-side decoder for a worker message. This is the single place a worker
@@ -200,6 +223,8 @@ pub fn worker_message(request: Request) -> Result<Vec<u8>, String> {
 pub fn parse_worker_message(
     bytes: Vec<u8>,
 ) -> Result<(Result<SceneMeta, String>, Vec<u8>), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let bytes = native_preview::decode(bytes)?;
     let (metadata, payload) = crate::pages::parse_message(bytes)?;
     let result: Result<SceneMeta, String> =
         serde_json::from_slice(&metadata).map_err(|e| e.to_string())?;

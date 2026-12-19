@@ -20,7 +20,7 @@ impl App {
             if let Some(up) = clearance {
                 ui.label(format!("Pen up: {up:.3} mm above stock"));
             }
-            self.operation_numbers(ui, ctx, &[2, 10, 126, 127]);
+            self.operation_numbers(ui, ctx, &[2, 10, 126, 127, 128]);
         }
         if !self.operation_section_visible(0) {
             return;
@@ -67,12 +67,14 @@ impl App {
                 selected = chosen;
             }
         }
+        let drawable: Vec<_> = drawable.collect();
+        let row_height = ui.spacing().interact_size.y;
         egui::ScrollArea::vertical()
             .id_salt("plot-paths")
             .max_height(180.)
-            .show(ui, |ui| {
+            .show_rows(ui, row_height, drawable.len(), |ui, rows| {
                 let checked: std::collections::HashSet<_> = previous.iter().collect();
-                for chain in drawable {
+                for chain in &drawable[rows] {
                     let reference = &chain.reference;
                     let mut on = checked.contains(reference);
                     let label = format!(
@@ -94,35 +96,41 @@ impl App {
         }
         let mut swap = None;
         let mut remove = None;
-        for (i, r) in selected.iter().enumerate() {
-            ui.push_id(i, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(format!(
-                        "{}. {} / {}",
-                        i + 1,
-                        r.artwork_item_id.0,
-                        r.local_geometry_id
-                    ));
-                    if ui
-                        .add_enabled(i > 0, egui::Button::new("↑"))
-                        .on_hover_text("Draw earlier")
-                        .clicked()
-                    {
-                        swap = Some((i, i - 1));
-                    }
-                    if ui
-                        .add_enabled(i + 1 < selected.len(), egui::Button::new("↓"))
-                        .on_hover_text("Draw later")
-                        .clicked()
-                    {
-                        swap = Some((i, i + 1));
-                    }
-                    if ui.small_button("×").on_hover_text("Remove path").clicked() {
-                        remove = Some(i);
-                    }
-                })
+        egui::ScrollArea::vertical()
+            .id_salt("plot-order")
+            .max_height(240.)
+            .show_rows(ui, row_height, selected.len(), |ui, rows| {
+                for i in rows {
+                    let r = &selected[i];
+                    ui.push_id(i, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(format!(
+                                "{}. {} / {}",
+                                i + 1,
+                                r.artwork_item_id.0,
+                                r.local_geometry_id
+                            ));
+                            if ui
+                                .add_enabled(i > 0, egui::Button::new("↑"))
+                                .on_hover_text("Draw earlier")
+                                .clicked()
+                            {
+                                swap = Some((i, i - 1));
+                            }
+                            if ui
+                                .add_enabled(i + 1 < selected.len(), egui::Button::new("↓"))
+                                .on_hover_text("Draw later")
+                                .clicked()
+                            {
+                                swap = Some((i, i + 1));
+                            }
+                            if ui.small_button("×").on_hover_text("Remove path").clicked() {
+                                remove = Some(i);
+                            }
+                        })
+                    });
+                }
             });
-        }
         if let Some((a, b)) = swap {
             selected.swap(a, b);
         }

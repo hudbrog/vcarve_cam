@@ -521,6 +521,39 @@ fn distinct_sources_cannot_gain_a_contact_silently_when_snapped() {
 }
 
 #[test]
+fn compound_fill_uses_the_remaining_grid_precision_without_merging_close_islands() {
+    // The gap rounds to zero at two million ticks/mm. Ten times that scale
+    // exceeds the coordinate range, but a finer shared lattice still fits.
+    let raw = r#"<svg width="270mm" height="10mm" viewBox="0 0 270 10">
+        <path id="parts" fill-rule="evenodd" d="M260 1h1v5h-1z
+            M261.00000021 1H263V6H261.00000021z M261.5 2h1v1h-1z"/></svg>"#;
+    let fixed = ImportOptions {
+        ticks_per_mm: Some(1_000_000.),
+        ..Default::default()
+    };
+    assert_eq!(
+        import_svg(raw, &fixed, None).unwrap_err().code,
+        "QUANTIZATION_TOPOLOGY"
+    );
+    let g = import_svg(raw, &ImportOptions::default(), None).unwrap();
+    assert!(g.grid.scale() > 2_000_000.);
+    assert_eq!(g.source_grid.scale(), g.grid.scale());
+    assert_eq!(g.selected.component_count(), 2);
+    assert_eq!(g.selected.hole_count(), 1);
+    assert_eq!(g.chains.len(), 3);
+    assert_eq!(g.components.len(), 2);
+    for (mapped, source) in g.components.iter().zip(&g.sources) {
+        assert_eq!(mapped.selected_region_ids, [source.id.clone()]);
+        assert_eq!(mapped.source_ids, ["parts"]);
+        assert_eq!(mapped.geometry.rings_mm(), source.geometry.rings_mm());
+    }
+    let subset = import_svg(raw, &ImportOptions::default(), Some(&["parts::1".into()])).unwrap();
+    assert_eq!(subset.selected.component_count(), 1);
+    assert_eq!(subset.selected.hole_count(), 1);
+    near(subset.selected.area_mm2(), 9., 0.00001);
+}
+
+#[test]
 fn relative_decimal_commands_return_to_an_explicitly_closed_seam() {
     let d = "M1 10 h.6 v1 l-.4 -.5 -.2 -.5";
     let closed = read(&format!(r#"<path d="{d} Z"/>"#));

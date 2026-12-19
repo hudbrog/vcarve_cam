@@ -13,14 +13,12 @@
 //! re-derived here: the planners remain their single authority until H3
 //! feeds them resolved collection geometry, and this layer only guarantees
 //! that invalid references cannot reach planners.
+use super::artwork::{CombinedCatalogue, ItemCatalogue};
 use super::{
     AppliedMachineConfiguration, CamJobV5, ContourAnchorV5, GeometryRef, GeometryRefKind,
     OperationSettingsV5, OperationV5, error,
 };
-use crate::{
-    contours::ContourCatalogue, geometry::Result, operations::LocatedDiagnostic,
-    project::HeightReference,
-};
+use crate::{geometry::Result, operations::LocatedDiagnostic, project::HeightReference};
 use std::collections::BTreeMap;
 
 /// Scope of a readiness query, mirroring the planning scopes: every enabled
@@ -31,30 +29,14 @@ pub enum ReadinessScope {
     ThroughOperation { operation_id: String },
 }
 
-/// One item's resolved state: its current revision and, when its content
-/// imports cleanly, the catalogue local geometry references resolve against.
-/// Derived from the shared [`super::artwork`] resolver so inspection and the
-/// H2 commands always see the same import boundary.
-struct ItemResolution {
-    revision: super::SourceRevision,
-    catalogue: Option<ContourCatalogue>,
-    import_error: Option<String>,
-}
+type Items<'a> = BTreeMap<&'a str, &'a ItemCatalogue>;
 
-fn resolve_items(job: &CamJobV5) -> Result<BTreeMap<String, ItemResolution>> {
-    let combined = super::artwork::inspect_artwork(job)?;
-    let mut items = BTreeMap::new();
-    for item in combined.items {
-        items.insert(
-            item.id.0.clone(),
-            ItemResolution {
-                revision: item.revision,
-                catalogue: item.catalogue,
-                import_error: item.import_error,
-            },
-        );
-    }
-    Ok(items)
+fn index_items(catalogue: &CombinedCatalogue) -> Items<'_> {
+    catalogue
+        .items
+        .iter()
+        .map(|item| (item.id.0.as_str(), item))
+        .collect()
 }
 
 fn located(
@@ -82,11 +64,8 @@ enum RefOutcome<'a> {
     Unimported,
 }
 
-fn resolve_geometry_ref<'a>(
-    reference: &GeometryRef,
-    items: &'a BTreeMap<String, ItemResolution>,
-) -> RefOutcome<'a> {
-    let Some(item) = items.get(&reference.artwork_item_id.0) else {
+fn resolve_geometry_ref<'a>(reference: &GeometryRef, items: &Items<'a>) -> RefOutcome<'a> {
+    let Some(&item) = items.get(reference.artwork_item_id.0.as_str()) else {
         return RefOutcome::UnknownItem;
     };
     if item.revision != reference.source_revision {
@@ -180,7 +159,7 @@ fn geometry_issue(
 
 fn check_anchor(
     anchor: &ContourAnchorV5,
-    items: &BTreeMap<String, ItemResolution>,
+    items: &Items<'_>,
     operation_id: &str,
     field: &str,
     issues: &mut Vec<LocatedDiagnostic>,
@@ -281,7 +260,7 @@ fn check_heights(
 fn operation_reference_issues(
     job: &CamJobV5,
     operation: &OperationV5,
-    items: &BTreeMap<String, ItemResolution>,
+    items: &Items<'_>,
     require_enabled_preceding_face: bool,
 ) -> Vec<LocatedDiagnostic> {
     let mut issues = vec![];
@@ -525,10 +504,19 @@ pub struct ReferenceInspection {
 }
 
 pub fn inspect_references(job: &CamJobV5) -> Result<ReferenceInspection> {
-    let items = resolve_items(job)?;
+    let catalogue = super::artwork::inspect_artwork(job)?;
+    Ok(inspect_catalogued_references(job, &catalogue))
+}
+
+/// Inspect references using the catalogue already resolved for this job's artwork.
+pub fn inspect_catalogued_references(
+    job: &CamJobV5,
+    catalogue: &CombinedCatalogue,
+) -> ReferenceInspection {
+    let items = index_items(catalogue);
     let mut issues = vec![];
     for item in &job.artwork {
-        if let Some(state) = items.get(&item.id.0)
+        if let Some(state) = items.get(item.id.0.as_str())
             && let Some(detail) = &state.import_error
         {
             // The item's own import failure is located at the item; the
@@ -547,7 +535,7 @@ pub fn inspect_references(job: &CamJobV5) -> Result<ReferenceInspection> {
     if let Some(configuration) = &job.machine_configuration {
         issues.extend(machine_configuration_issues(configuration, &job.tools));
     }
-    Ok(ReferenceInspection { issues })
+    ReferenceInspection { issues }
 }
 
 /// Per-operation reference readiness inside one requested scope.
@@ -596,7 +584,8 @@ pub fn planning_readiness(job: &CamJobV5, scope: &ReadinessScope) -> Result<Plan
                 .collect()
         }
     };
-    let items = resolve_items(job)?;
+    let catalogue = super::artwork::inspect_artwork(job)?;
+    let items = index_items(&catalogue);
     let operations = scoped
         .into_iter()
         .map(|operation| {

@@ -565,11 +565,9 @@ pub fn build_reply(
     }
     report["facePlans"] = json!(face_plans);
     if report["issues"].is_null() {
-        report["issues"] = json!(
-            v5::references::inspect_references(job)
-                .map_err(|e| e.to_string())?
-                .issues
-        );
+        let catalogue = crate::artwork_cache::inspect(job)?;
+        report["issues"] =
+            json!(v5::references::inspect_catalogued_references(job, &catalogue).issues);
     }
     // Settle the one display frame every vertex is normalized against before
     // the first vertex is written. The frame carries the stock rectangle, the

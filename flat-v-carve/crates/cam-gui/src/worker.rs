@@ -80,7 +80,7 @@ impl Session {
                         let output = folder.join("response");
                         if output.exists() {
                             let size = std::fs::metadata(&output).map_err(|e| e.to_string())?.len();
-                            if size > 128_000_000 {
+                            if size > crate::compute::MAX_WORKER_BYTES as u64 {
                                 return Err("GUI2 response exceeds 128 MB".into());
                             }
                             let bytes = std::fs::read(&output).map_err(|e| e.to_string())?;

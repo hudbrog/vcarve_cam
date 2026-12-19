@@ -908,6 +908,9 @@ pub struct PlotSettingsV5 {
     /// Distance to leave undrawn at the end of each closed stroke, in setup mm.
     #[serde(default, skip_serializing_if = "zero_gap")]
     pub closure_gap_mm: f64,
+    /// Preferred minimum pen-down move length. Older documents trace every vertex.
+    #[serde(default, skip_serializing_if = "zero_gap")]
+    pub preferred_move_mm: f64,
 }
 
 fn zero_gap(gap: &f64) -> bool {
@@ -1355,6 +1358,7 @@ impl CamJobV5 {
                         }
                     }
                     number(Some(s.closure_gap_mm), "plot.closure_gap_mm", false)?;
+                    number(Some(s.preferred_move_mm), "plot.preferred_move_mm", false)?;
                     (None, None)
                 }
                 OperationSettingsV5::DragKnife(settings) => {

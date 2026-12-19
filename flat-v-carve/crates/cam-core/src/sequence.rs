@@ -435,6 +435,24 @@ impl Default for PlanLimits {
     }
 }
 
+impl PlanLimits {
+    /// Passive plotters can emit one draw motion per imported SVG vertex.
+    pub const PLOT_MOTIONS: usize = 2_100_000;
+
+    pub fn for_scope(job: &CamJobV5, scope: &ReadinessScope) -> Result<Self> {
+        let mut limits = Self::default();
+        let operations = scoped_enabled_operations_v5(job, scope)?;
+        if !operations.is_empty()
+            && operations
+                .iter()
+                .all(|op| matches!(op.settings, OperationSettingsV5::CenterlinePlot(_)))
+        {
+            limits.max_motions = Self::PLOT_MOTIONS;
+        }
+        Ok(limits)
+    }
+}
+
 /// A plan whose execution this engine has re-established. Only [`OperationPlan::plan_job`]
 /// and verified imports create it; export preparation accepts nothing else, so
 /// a serialized plan or receipt cannot grant itself export eligibility

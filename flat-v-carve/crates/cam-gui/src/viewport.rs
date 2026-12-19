@@ -210,7 +210,7 @@ impl ViewSettings {
                 .all(|v| v.is_finite())
             || self.stage > crate::session::MAX_DISPLAY_GROUPS
             || self.inspection_tab > 2
-            || self.prefix > crate::session::MOTION_LIMIT
+            || self.prefix > cam_core::sequence::PlanLimits::PLOT_MOTIONS
         {
             return Err("Invalid saved viewport".into());
         }
@@ -1018,18 +1018,22 @@ impl Viewport {
                                 scene.meta.report["gui2"]["artworkSpans"]
                                     .as_array()
                                     .map(|spans| {
-                                        spans
-                                            .iter()
-                                            .filter(|s| {
-                                                !self
-                                                    .artwork
-                                                    .hidden
-                                                    .contains(s[0].as_str().unwrap_or(""))
-                                            })
-                                            .filter_map(|s| {
-                                                Some(s[1].as_u64()? as u32..s[2].as_u64()? as u32)
-                                            })
-                                            .collect()
+                                        render::draw_ranges(
+                                            spans
+                                                .iter()
+                                                .filter(|s| {
+                                                    !self
+                                                        .artwork
+                                                        .hidden
+                                                        .contains(s[0].as_str().unwrap_or(""))
+                                                })
+                                                .filter_map(|s| {
+                                                    Some(
+                                                        s[1].as_u64()? as u32
+                                                            ..s[2].as_u64()? as u32,
+                                                    )
+                                                }),
+                                        )
                                     })
                                     .unwrap_or_else(|| {
                                         std::iter::once(0..scene.meta.contour_vertices as u32)
@@ -2719,6 +2723,27 @@ mod tests {
             view.scene.as_ref().unwrap().meta.contour_vertices,
             expected_vertices,
             "unselected drill centers must not be baked into the artwork"
+        );
+
+        // Large selections reuse the resident chain ranges. Sending those
+        // points to egui again would allocate two thick strokes per segment.
+        let chain = &mut Arc::make_mut(&mut view.knife_chains)[0];
+        chain.vertices.resize(40_000, chain.vertices[0]);
+        view.artwork.selected = vec![chain.reference.clone()];
+        view.gpu = true;
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| view.artwork_overlay(ui, ui.max_rect()));
+        });
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(s.shape, egui::Shape::Callback(_)))
+        );
+        assert!(
+            !output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Path(path) if path.points.len() >= 40_000)
+            )
         );
     }
 

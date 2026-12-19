@@ -262,8 +262,14 @@ fn entry(
 /// outer contours, closed contours, centerline chains). Import failure is
 /// resolved state, not an error: the item stays inspectable and saveable.
 pub fn resolve_artwork_item(item: &ArtworkItem) -> Result<ItemCatalogue> {
+    qualify_catalogue(item, item_catalogue(item))
+}
+
+pub(super) fn qualify_catalogue(
+    item: &ArtworkItem,
+    resolved: Result<ContourCatalogue>,
+) -> Result<ItemCatalogue> {
     let revision = item.source_revision()?;
-    let resolved = item_catalogue(item);
     let (catalogue, import_error) = match resolved {
         Ok(catalogue) => (Some(catalogue), None),
         Err(e) => (None, Some(e.message)),

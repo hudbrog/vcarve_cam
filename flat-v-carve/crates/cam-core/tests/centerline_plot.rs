@@ -21,7 +21,11 @@ const DRAWING: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" he
 </svg>"#;
 
 fn selected(names: &[&str]) -> CamJobV5 {
-    let job = v5::authoring::from_svg("lines.svg".into(), DRAWING.into(), 0.0001).unwrap();
+    selected_svg(DRAWING, names)
+}
+
+fn selected_svg(svg: &str, names: &[&str]) -> CamJobV5 {
+    let job = v5::authoring::from_svg("lines.svg".into(), svg.into(), 0.0001).unwrap();
     let job = commands::add_operation(&job, NewOperationKind::CenterlinePlot, "plot", "Drawing")
         .unwrap()
         .job;
@@ -50,6 +54,27 @@ fn plan(job: &CamJobV5) -> OperationPlanV5 {
     OperationPlanV5::plan_job_v5(job, &ReadinessScope::AllEnabled, &PlanLimits::default()).unwrap()
 }
 
+#[test]
+fn dense_plot_allowance_follows_the_requested_scope() {
+    let job = selected(&["a"]);
+    let mixed = commands::add_operation(&job, NewOperationKind::Pocket, "pocket", "Pocket")
+        .unwrap()
+        .job;
+    let through_plot = ReadinessScope::ThroughOperation {
+        operation_id: "plot".into(),
+    };
+    assert_eq!(
+        PlanLimits::for_scope(&mixed, &through_plot)
+            .unwrap()
+            .max_motions,
+        PlanLimits::PLOT_MOTIONS
+    );
+    assert_eq!(
+        PlanLimits::for_scope(&mixed, &ReadinessScope::AllEnabled).unwrap(),
+        PlanLimits::default()
+    );
+}
+
 fn set_gap(job: &mut CamJobV5, gap: f64) {
     let OperationSettingsV5::CenterlinePlot(s) = &mut job.operations[0].settings else {
         unreachable!()
@@ -63,6 +88,68 @@ fn drawn_length(p: &OperationPlanV5) -> f64 {
         .filter(|m| m.effect == MotionEffect::PenTrace)
         .map(|m| m.start.xy().distance(m.end.xy()))
         .sum()
+}
+
+#[test]
+fn plotter_can_remove_all_short_draws_by_choosing_different_curve_vertices() {
+    // Splitting at the largest error gives four chords, three under 0.1 mm.
+    // The same curve admits three longer chords inside the same 0.005 mm bound.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1mm" height="1mm" viewBox="0 0 1 1">
+      <polyline id="curve" fill="none" stroke="black" points="0,0 .045,.0017 .09,.0068 .135,.0153 .18,.0272 .225,.0425 .27,.0612 .315,.0833 .36,.1088"/>
+    </svg>"#;
+    let plot = plan(&selected_svg(svg, &["curve"]));
+    assert!(check_plan_v5(&plot).unwrap().export_ready);
+    let draws: Vec<_> = plot
+        .motions
+        .iter()
+        .filter(|m| m.effect == MotionEffect::PenTrace)
+        .collect();
+    assert_eq!(draws.len(), 3);
+    assert!(
+        draws
+            .iter()
+            .all(|m| m.start.xy().distance(m.end.xy()) >= 0.1)
+    );
+}
+
+#[test]
+fn preferred_draw_length_keeps_short_corners_tiny_loops_and_backtracking() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="30mm" viewBox="0 0 40 30" fill="none" stroke="black">
+        <path id="smooth" d="M1 1l.03 .001 .03 -.001 .03 .001 .03 -.001"/>
+        <path id="corner" d="M2 2h.04v.04"/>
+        <path id="loop" d="M3 3h.003v.003z"/>
+        <path id="back" d="M4 4l.08 .001 -.06 -.001 .09 .001"/>
+    </svg>"#;
+    let job = selected_svg(svg, &["smooth", "corner", "loop", "back"]);
+    let mut exact = job.clone();
+    let OperationSettingsV5::CenterlinePlot(s) = &mut exact.operations[0].settings else {
+        unreachable!()
+    };
+    s.preferred_move_mm = 0.;
+    let source = plan(&exact);
+    let simplified = plan(&job);
+    assert!(check_plan_v5(&simplified).unwrap().export_ready);
+    let strokes = |p: &OperationPlanV5, pass| {
+        p.motions
+            .iter()
+            .filter(|m| m.effect == MotionEffect::PenTrace && m.pass_id == pass)
+            .map(|m| (m.start, m.end))
+            .collect::<Vec<_>>()
+    };
+    assert!(strokes(&source, 0).len() > 1);
+    assert_eq!(strokes(&simplified, 0).len(), 1);
+    for pass in 1..4 {
+        assert_eq!(strokes(&simplified, pass), strokes(&source, pass));
+    }
+    let mut tampered = simplified;
+    tampered
+        .motions
+        .iter_mut()
+        .find(|m| m.effect == MotionEffect::PenTrace)
+        .unwrap()
+        .end
+        .x += 0.02;
+    assert!(!check_plan_v5(&tampered).unwrap().export_ready);
 }
 
 #[test]
@@ -124,13 +211,28 @@ fn plot_selection_rejects_zero_length_paths_and_cleanup_only_removes_current_mat
 fn circle_gap_is_measured_along_the_placed_stroke_and_ends_with_a_vertical_lift() {
     let mut job = selected(&["circle"]);
     job.artwork[0].placement.scale = 0.75;
-    let old_json = job.to_json().unwrap();
-    assert!(!old_json.contains("closure_gap_mm"));
-    let full = plan(&CamJobV5::from_json(&old_json).unwrap());
+    let mut legacy = serde_json::to_value(&job).unwrap();
+    let fields = legacy["operations"][0]["settings"]["settings"]
+        .as_object_mut()
+        .unwrap();
+    assert_eq!(
+        fields.remove("preferred_move_mm"),
+        Some(serde_json::json!(0.1))
+    );
+    assert!(!fields.contains_key("closure_gap_mm"));
+    let mut exact = CamJobV5::from_json(&legacy.to_string()).unwrap();
+    let full = plan(&exact);
+    set_gap(&mut exact, 0.2);
+    let exact_trimmed = plan(&exact);
+    assert!((drawn_length(&full) - drawn_length(&exact_trimmed) - 0.2).abs() < 1e-9);
     set_gap(&mut job, 0.2);
     let trimmed = plan(&CamJobV5::from_json(&job.to_json().unwrap()).unwrap());
     assert!(check_plan_v5(&trimmed).unwrap().export_ready);
-    assert!((drawn_length(&full) - drawn_length(&trimmed) - 0.2).abs() < 1e-9);
+    assert!(trimmed.motions.len() < exact_trimmed.motions.len());
+    assert_eq!(
+        trimmed.motions.last().unwrap().start,
+        exact_trimmed.motions.last().unwrap().start
+    );
     let lift = trimmed.motions.last().unwrap();
     assert_eq!(lift.purpose, MotionPurpose::Clearance);
     assert_eq!(lift.start.xy(), lift.end.xy());

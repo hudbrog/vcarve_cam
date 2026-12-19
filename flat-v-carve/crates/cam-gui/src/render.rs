@@ -73,9 +73,12 @@ pub struct Resources {
     bind: wgpu::BindGroup,
     camera: wgpu::Buffer,
     scene: wgpu::Buffer,
+    motion: wgpu::Buffer,
     overlay_lines: wgpu::Buffer,
     overlay_triangles: wgpu::Buffer,
     scene_capacity: u64,
+    motion_capacity: u64,
+    scene_fits: bool,
     lines_capacity: u64,
     triangles_capacity: u64,
     format: wgpu::TextureFormat,
@@ -101,9 +104,12 @@ impl Resources {
             bind,
             camera,
             scene: buffer(device, 4, wgpu::BufferUsages::VERTEX),
+            motion: buffer(device, 4, wgpu::BufferUsages::VERTEX),
             overlay_lines: buffer(device, 4, wgpu::BufferUsages::VERTEX),
             overlay_triangles: buffer(device, 4, wgpu::BufferUsages::VERTEX),
             scene_capacity: 4,
+            motion_capacity: 4,
+            scene_fits: true,
             lines_capacity: 4,
             triangles_capacity: 4,
             format,
@@ -112,7 +118,8 @@ impl Resources {
             contour_identity: None,
             stats,
         };
-        resources.stats.lock().unwrap().scene_buffer_bytes = resources.scene_capacity;
+        resources.stats.lock().unwrap().scene_buffer_bytes =
+            resources.scene_capacity + resources.motion_capacity;
         resources
     }
 
@@ -126,6 +133,7 @@ impl Resources {
         self.layout = layout;
         self.bind = bind;
         self.scene = buffer(device, self.scene_capacity, wgpu::BufferUsages::VERTEX);
+        self.motion = buffer(device, self.motion_capacity, wgpu::BufferUsages::VERTEX);
         self.overlay_lines = buffer(device, self.lines_capacity, wgpu::BufferUsages::VERTEX);
         self.overlay_triangles =
             buffer(device, self.triangles_capacity, wgpu::BufferUsages::VERTEX);
@@ -137,17 +145,35 @@ impl Resources {
         stats.resident_pages = 0;
         stats.resident_bytes = 0;
         stats.last_error = None;
-        stats.scene_buffer_bytes = self.scene_capacity;
+        stats.scene_buffer_bytes = self.scene_capacity + self.motion_capacity;
     }
 
-    fn ensure_scene(&mut self, device: &wgpu::Device, need: u64) {
-        if need > self.scene_capacity {
-            self.scene_capacity = need.next_power_of_two();
-            self.scene = buffer(device, self.scene_capacity, wgpu::BufferUsages::VERTEX);
-            self.contour_identity = None;
-            self.pager.forget();
-            self.stats.lock().unwrap().scene_buffer_bytes = self.scene_capacity;
+    fn ensure_scene(&mut self, device: &wgpu::Device, artwork: u64, motions: u64) -> bool {
+        let limit = device.limits().max_buffer_size;
+        if artwork.max(motions) > limit {
+            self.scene_fits = false;
+            self.stats.lock().unwrap().last_error = Some(format!(
+                "Scene exceeds the GPU's {} MiB vertex buffer limit",
+                limit >> 20
+            ));
+            return false;
         }
+        if !self.scene_fits {
+            self.stats.lock().unwrap().last_error = None;
+            self.scene_fits = true;
+        }
+        if artwork > self.scene_capacity {
+            self.scene_capacity = artwork;
+            self.scene = buffer(device, artwork, wgpu::BufferUsages::VERTEX);
+            self.contour_identity = None;
+        }
+        if motions > self.motion_capacity {
+            self.motion_capacity = motions;
+            self.motion = buffer(device, motions, wgpu::BufferUsages::VERTEX);
+            self.pager.forget();
+        }
+        self.stats.lock().unwrap().scene_buffer_bytes = self.scene_capacity + self.motion_capacity;
+        true
     }
 }
 
@@ -295,7 +321,9 @@ impl egui_wgpu::CallbackTrait for Callback {
             r.pager.set_frame_budget(PAGE_UPLOAD_BUDGET_PER_FRAME);
         }
         let base_bytes = page_base_bytes(self.contour_vertices);
-        r.ensure_scene(device, base_bytes as u64 + self.table.buffer_bytes() as u64);
+        if !r.ensure_scene(device, base_bytes as u64, self.table.buffer_bytes() as u64) {
+            return Vec::new();
+        }
         let contour_identity = (
             self.identity,
             self.contour_range.start,
@@ -318,9 +346,9 @@ impl egui_wgpu::CallbackTrait for Callback {
             |page| table.bytes_of(page),
         );
         for upload in &plan.uploads {
-            let offset = base_bytes as u64 + upload.slot_offset as u64;
+            let offset = upload.slot_offset as u64;
             queue.write_buffer(
-                &r.scene,
+                &r.motion,
                 offset,
                 &self.payload[upload.offset..upload.offset + upload.len],
             );
@@ -379,7 +407,9 @@ impl egui_wgpu::CallbackTrait for Callback {
         let Some(r) = resources.get::<Resources>() else {
             return;
         };
-        let base_vertex = (page_base_bytes(self.contour_vertices) / VERTEX_BYTES) as u32;
+        if !r.scene_fits {
+            return;
+        }
         let page_vertices = (self.table.page_motions * 2) as u32;
         if self.contour_vertices > 0 {
             pass.set_pipeline(&r.line_pipeline);
@@ -391,7 +421,7 @@ impl egui_wgpu::CallbackTrait for Callback {
         }
         pass.set_pipeline(&r.line_pipeline);
         pass.set_bind_group(0, &r.bind, &[]);
-        pass.set_vertex_buffer(0, r.scene.slice(..));
+        pass.set_vertex_buffer(0, r.motion.slice(..));
         for page in &self.required {
             if !r.pager.is_resident(*page) {
                 continue;
@@ -402,9 +432,7 @@ impl egui_wgpu::CallbackTrait for Callback {
             if count == 0 {
                 continue;
             }
-            let start = base_vertex
-                + *page as u32 * page_vertices
-                + ((clipped.start - motions.start) * 2) as u32;
+            let start = *page as u32 * page_vertices + ((clipped.start - motions.start) * 2) as u32;
             pass.draw(start..start + count, 0..1);
         }
         if !self.triangles.is_empty() {
@@ -416,6 +444,53 @@ impl egui_wgpu::CallbackTrait for Callback {
             pass.set_pipeline(&r.line_pipeline);
             pass.set_vertex_buffer(0, r.overlay_lines.slice(..));
             pass.draw(0..self.lines.len() as u32, 0..1);
+        }
+    }
+}
+
+/// Highlight resident artwork after the stock pass, without tessellating a
+/// second copy of the selected paths into egui's shared frame buffers.
+pub struct ChainHighlight(pub Vec<std::ops::Range<u32>>);
+
+/// Adjacent visible spans share a draw call. Keep gaps for hidden items and
+/// unselected chains even when the artwork on both sides is visible.
+pub fn draw_ranges(
+    spans: impl IntoIterator<Item = std::ops::Range<u32>>,
+) -> Vec<std::ops::Range<u32>> {
+    let mut ranges: Vec<std::ops::Range<u32>> = Vec::new();
+    for range in spans {
+        if range.is_empty() {
+            continue;
+        }
+        if let Some(last) = ranges.last_mut()
+            && last.end == range.start
+        {
+            last.end = range.end;
+        } else {
+            ranges.push(range);
+        }
+    }
+    ranges
+}
+
+impl egui_wgpu::CallbackTrait for ChainHighlight {
+    fn paint(
+        &self,
+        _: egui::PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        resources: &egui_wgpu::CallbackResources,
+    ) {
+        let Some(r) = resources.get::<Resources>() else {
+            return;
+        };
+        if !r.scene_fits {
+            return;
+        }
+        pass.set_pipeline(&r.line_pipeline);
+        pass.set_bind_group(0, &r.bind, &[]);
+        pass.set_vertex_buffer(0, r.scene.slice(..));
+        for range in &self.0 {
+            pass.draw(range.clone(), 1..2);
         }
     }
 }
@@ -466,6 +541,13 @@ pub fn clip_motion_page(
 #[cfg(test)]
 mod span_tests {
     use super::*;
+    #[test]
+    fn draw_ranges_merge_adjacent_visible_artwork_without_drawing_hidden_spans() {
+        assert_eq!(
+            draw_ranges([0..4, 4..4, 4..10, 14..18, 18..22]),
+            [0..10, 14..22]
+        );
+    }
     #[test]
     fn stage_and_playhead_clip_inside_resident_pages() {
         assert_eq!(clip_motion_page(0..8192, 4000..6000), 4000..6000);

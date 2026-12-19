@@ -218,6 +218,7 @@ fn prefix_generation_and_export_bind_the_selected_scope() {
                 operation_id: carving.clone(),
             },
             preset: cam_gui_runtime::stock_preview::DisplayPreset::Standard,
+            have_artwork: None,
         },
     )
     .unwrap();

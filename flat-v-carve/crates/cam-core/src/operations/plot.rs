@@ -1,4 +1,5 @@
 //! Trace ordered, placed artwork chains with a passive Z-lift pen.
+mod simplify;
 use super::{LocatedDiagnostic, PlanContext};
 use crate::{
     contours::{Contour, ContourCatalogue},
@@ -145,12 +146,6 @@ pub(crate) fn plan(
                 ),
             ));
         }
-        if motions.len() + chain.vertices.len() + 4 > 100_000 {
-            return Ok(incomplete_with(
-                id,
-                Diagnostic::new("PROJECT_RESOURCE_LIMIT", "Plot exceeds the motion budget"),
-            ));
-        }
         if let Some(r) = ctx.setup.stock.xy
             && chain.vertices.iter().any(|p| {
                 p.x < r.min_x_mm
@@ -167,10 +162,16 @@ pub(crate) fn plan(
                 ),
             ));
         }
-        let ends = match stroke_ends(chain, s.closure_gap_mm) {
-            Ok(ends) => ends,
+        let stroke = match simplify::Stroke::new(chain, s, ctx.tolerances.motion_tolerance_mm) {
+            Ok(stroke) => stroke,
             Err(issue) => return Ok(incomplete_with(id, issue)),
         };
+        if motions.len() + stroke.kept.len() + 3 > crate::sequence::PlanLimits::PLOT_MOTIONS {
+            return Ok(incomplete_with(
+                id,
+                Diagnostic::new("PROJECT_RESOURCE_LIMIT", "Plot exceeds the motion budget"),
+            ));
+        }
         let first = chain.vertices[0];
         let mut pos = cursor.unwrap_or(Position::new(first, clearance));
         let continue_drawing = pos == Position::new(first, contact);
@@ -223,7 +224,8 @@ pub(crate) fn plan(
             );
         }
         let mut end = first;
-        for p in ends {
+        for &i in &stroke.kept[1..] {
+            let p = stroke.source[i];
             end = p;
             move_to(
                 Position::new(p, contact),
@@ -272,6 +274,7 @@ pub(crate) fn verify(
     settings: &PlotSettingsV5,
     catalogue: &ContourCatalogue,
     clearance: f64,
+    motion_tolerance: Option<f64>,
     motions: &[PlannedMotion],
 ) -> Result<()> {
     let contact = -settings.compression_mm;
@@ -331,21 +334,31 @@ pub(crate) fn verify(
             .vertices
             .first()
             .ok_or_else(|| error("Empty plot chain"))?;
-        let points = stroke_ends(chain, settings.closure_gap_mm)?;
+        let stroke = simplify::Stroke::new(chain, settings, motion_tolerance)?;
         let mut start = first;
         if previous_end != Some(start) {
             expected_entries += 1;
         }
-        for end in points {
-            if end == start {
-                continue;
-            }
+        for span in stroke.kept.windows(2) {
+            let end = stroke.source[span[1]];
             let Some(m) = draws.next() else {
                 return Err(error("Plot omits a selected segment"));
             };
             if m.contour_id.as_deref() != Some(&id) || m.start.xy() != start || m.end.xy() != end {
                 return Err(error(
                     "Recorded draw moves diverge from the ordered centerlines",
+                ));
+            }
+            if span[1] > span[0] + 1
+                && simplify::worst_deviation(
+                    &stroke.source[span[0]..=span[1]],
+                    m.start.xy(),
+                    m.end.xy(),
+                )
+                .1 > stroke.budget
+            {
+                return Err(error(
+                    "A plotted chord exceeds the source path deviation budget",
                 ));
             }
             start = end;

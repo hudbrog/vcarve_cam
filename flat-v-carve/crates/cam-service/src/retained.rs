@@ -760,7 +760,8 @@ pub fn compute(claimed: ClaimedTask) -> Result<TaskOutcome> {
             scope,
             scope_wire,
         } => {
-            let plan = OperationPlanV5::plan_job_v5(&job, &scope, &PlanLimits::default())?;
+            let plan =
+                OperationPlanV5::plan_job_v5(&job, &scope, &PlanLimits::for_scope(&job, &scope)?)?;
             let checks = check_plan_v5(&plan)?;
             Ok(TaskOutcome::Plan(Arc::new(RetainedPlan {
                 handle: plan_handle,
@@ -863,11 +864,24 @@ pub fn compute(claimed: ClaimedTask) -> Result<TaskOutcome> {
                 report["knifeEvidence"] = serde_json::to_value(evidence)
                     .map_err(|e| retained_error("RETAINED_JSON", e.to_string()))?;
             }
+            let byte_limit = if trusted
+                .plan()
+                .stages
+                .iter()
+                .all(|stage| stage.role == cam_core::sequence::StageRole::Plot)
+            {
+                64_000_000
+            } else {
+                crate::export::PROGRAM_BYTES
+            };
             for file in &bundle.files {
-                if file.gcode.len() > crate::export::PROGRAM_BYTES {
+                if file.gcode.len() > byte_limit {
                     return Err(retained_error(
                         "COLLECTION_PROGRAM_LIMIT",
-                        "exported program exceeds the 8 MB service limit",
+                        format!(
+                            "exported program exceeds the {} MB service limit",
+                            byte_limit / 1_000_000
+                        ),
                     ));
                 }
             }

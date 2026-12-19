@@ -240,6 +240,7 @@ fn editor_selection_and_generated_preview_keep_pen_down_at_the_join() {
         operation_authoring::apply(&job, operation_authoring::add(Kind::CenterlinePlot, &job))
             .unwrap();
     let mut doc = Document::new(job);
+    doc.edit(128, "0.12".into()).unwrap();
     doc.edit(2, "300".into()).unwrap();
     doc.edit(10, "80".into()).unwrap();
     doc.edit(126, "0.2".into()).unwrap();
@@ -260,6 +261,10 @@ fn editor_selection_and_generated_preview_keep_pen_down_at_the_join() {
     )
     .unwrap();
     let job = session::open(&bound.job).unwrap();
+    let v5::OperationSettingsV5::CenterlinePlot(settings) = &job.operations[0].settings else {
+        unreachable!()
+    };
+    assert_eq!(settings.preferred_move_mm, 0.12);
     let (meta, payload) =
         session::execute(&mut service, Command::generate(job.to_json().unwrap())).unwrap();
     assert_eq!(

@@ -1059,6 +1059,7 @@ impl App {
                 job,
                 scope: scope.clone(),
                 preset: self.view.desired_preset(),
+                have_artwork: self.artwork_key.clone(),
             },
         })
     }
@@ -1119,6 +1120,7 @@ impl App {
                 job,
                 scope,
                 preset: self.view.desired_preset(),
+                have_artwork: self.artwork_key.clone(),
             },
             ctx,
         );
@@ -2401,6 +2403,7 @@ mod tests {
                 job: app.document.as_ref().unwrap().job.to_json().unwrap(),
                 scope: GenerateScope::AllEnabled,
                 preset: crate::stock_preview::DisplayPreset::Standard,
+                have_artwork: None,
             },
             &egui::Context::default(),
         );

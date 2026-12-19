@@ -150,21 +150,11 @@ impl Region {
             originals.push(points);
         }
         Self::check_snapping(grid, &originals)?;
-        let mut engine = Clipper64::new();
-        engine.add_subject(&paths);
-        let mut tree = PolyTree64::new();
         let rule = match rule {
             WindingRule::Nonzero => FillRule::NonZero,
             WindingRule::Evenodd => FillRule::EvenOdd,
         };
-        if !engine.execute_tree(ClipType::Union, rule, &mut tree, &mut vec![])
-            || engine.error_code() != 0
-        {
-            return Err(Diagnostic::new(
-                "SVG_FILL_FAILED",
-                "could not resolve SVG filled contours",
-            ));
-        }
+        let tree = super::filled_tree::union(&paths, rule)?;
         let mut region = Self::from_tree(grid, tree)?;
         region.diagnostics = diagnostics;
         Ok(region)

@@ -1398,6 +1398,7 @@ pub fn add_operation(
                 compression_mm: 0.,
                 applied_profile: None,
                 closure_gap_mm: 0.,
+                preferred_move_mm: 0.1,
                 draw_feed_mm_min: None,
                 lower_feed_mm_min: None,
             })
