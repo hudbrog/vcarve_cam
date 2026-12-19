@@ -400,6 +400,40 @@ fn real_resource_values_generate_simulate_export_and_machine_edits_revalidate() 
         assert_eq!(file["sha256"], entry["sha256"]);
         assert!(file["gcode"].as_str().unwrap().ends_with("M2\n"));
     }
+    // Switch just the applied output mode on the same retained plan.
+    let mut fluidnc = grbl_job;
+    fluidnc
+        .machine_configuration
+        .as_mut()
+        .unwrap()
+        .grbl_tool_change = cam_core::post::machine::GrblToolChange::FluidNcM6;
+    let (one, _) = session::execute(
+        &mut service,
+        Command::Prepare {
+            job: fluidnc.to_json().unwrap(),
+            handle: handle.clone(),
+        },
+    )
+    .unwrap();
+    let single = &one.report["gui2"];
+    assert!(single.get("files").is_none());
+    assert_eq!(single["file"]["filename"], "sequence.nc");
+    assert!(
+        single["file"]["gcode"]
+            .as_str()
+            .unwrap()
+            .contains("\nM0\nM61 Q2\n")
+    );
+    let manifest = &single["bundle"]["manifest"];
+    assert_eq!(
+        manifest["manualSetup"]["fluidncToolRuns"][1]["toolNumber"],
+        2
+    );
+    assert_eq!(single["file"]["sha256"], manifest["files"][0]["sha256"]);
+    assert_ne!(
+        manifest["profileFingerprint"],
+        output["bundle"]["manifest"]["profileFingerprint"]
+    );
     let mut bad = job.clone();
     bad.machine_configuration.as_mut().unwrap().tools[1].tool_number = Some(3);
     assert!(

@@ -1,5 +1,4 @@
 use super::*;
-use cam_core::project::ToolGeometry;
 
 impl App {
     pub(super) fn plot_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -10,48 +9,16 @@ impl App {
         };
         let mut selected = settings.chains.clone();
         if self.operation_section_visible(1) {
-            let mut pen_id = settings.tool_id.clone();
-            let pens: Vec<_> = doc
-                .job
-                .tools
-                .iter()
-                .filter(|t| t.geometry == Some(ToolGeometry::Pen))
-                .collect();
-            let label = pens
-                .iter()
-                .find(|p| p.id == pen_id)
-                .map_or("Select pen", |p| p.name.as_str());
-            let picker = egui::ComboBox::from_label("Pen tool")
-                .selected_text(label)
-                .show_ui(ui, |ui| {
-                    for pen in pens {
-                        ui.selectable_value(&mut pen_id, pen.id.clone(), &pen.name);
-                    }
-                });
-            observe_control("Pen tool", picker.response.rect);
-            if settings.compression_mm == 0. {
+            let compression = settings.compression_mm;
+            let clearance = doc.job.setup.clearance_above_stock_mm;
+            self.tool_picker(ui, ctx, &super::tool_picker::Cutter::pen(&id));
+            if compression == 0. {
                 ui.label("Pen down at stock top");
             } else {
-                ui.label(format!(
-                    "Pen down {:.3} mm below stock top",
-                    settings.compression_mm
-                ));
+                ui.label(format!("Pen down {compression:.3} mm below stock top"));
             }
-            if let Some(up) = doc.job.setup.clearance_above_stock_mm {
+            if let Some(up) = clearance {
                 ui.label(format!("Pen up: {up:.3} mm above stock"));
-            }
-            if pen_id != settings.tool_id {
-                self.edit_job(ctx, &[2, 10, 126], |job| {
-                    *job = cam_core::project::v5::resources::use_job_tool(
-                        job,
-                        &id,
-                        cam_core::project::v5::resources::AssignmentRole::Pen,
-                        &pen_id,
-                    )
-                    .map_err(|e| e.to_string())?
-                    .job;
-                    Ok(())
-                });
             }
             self.operation_numbers(ui, ctx, &[2, 10, 126, 127]);
         }

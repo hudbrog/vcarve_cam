@@ -807,6 +807,19 @@ pub fn compute(claimed: ClaimedTask) -> Result<TaskOutcome> {
             // identity changes exactly as intended.
             let mut snapshot = plan.trusted.plan().clone();
             snapshot.job_snapshot.setup.work_zero = job.setup.work_zero.clone();
+            // A rename does not invalidate the toolpath. FluidNC prompts must
+            // still describe the tools the operator sees at export time.
+            if matches!(&profile, cam_core::post::machine::MachineProfile::Grbl(p)
+                if !p.grbl_tool_change.separate_files())
+            {
+                let names: std::collections::BTreeMap<_, _> =
+                    job.tools.iter().map(|t| (&t.id, &t.name)).collect();
+                for tool in &mut snapshot.job_snapshot.tools {
+                    if let Some(name) = names.get(&tool.id) {
+                        tool.name.clone_from(name);
+                    }
+                }
+            }
             let trusted = TrustedPlanV5::from_generated(snapshot);
             let (bundle, prepared) = match profile {
                 cam_core::post::machine::MachineProfile::LinuxCnc(profile) => {

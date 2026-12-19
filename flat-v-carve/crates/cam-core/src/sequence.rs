@@ -550,6 +550,8 @@ pub trait SequencePlan {
     fn tolerances(&self) -> &PlanningTolerances;
     /// Geometry snapshot of a job tool, if the tool exists and carries one.
     fn tool_geometry(&self, tool_id: &str) -> Option<&crate::project::ToolGeometry>;
+    /// Display name copied into the job, used for operator messages.
+    fn tool_name(&self, tool_id: &str) -> Option<&str>;
     fn stages(&self) -> &[ExecutionStage];
     fn motions(&self) -> &[PlannedMotion];
     fn execution(&self) -> &[ExecutionItem];
@@ -587,6 +589,13 @@ impl SequencePlan for OperationPlan {
             .find(|tool| tool.id == tool_id)
             .and_then(|tool| tool.geometry.as_ref())
     }
+    fn tool_name(&self, tool_id: &str) -> Option<&str> {
+        self.job_snapshot
+            .tools
+            .iter()
+            .find(|t| t.id == tool_id)
+            .map(|t| t.name.as_str())
+    }
     fn stages(&self) -> &[ExecutionStage] {
         &self.stages
     }
@@ -620,6 +629,13 @@ impl SequencePlan for OperationPlanV5 {
             .iter()
             .find(|tool| tool.id == tool_id)
             .and_then(|tool| tool.geometry.as_ref())
+    }
+    fn tool_name(&self, tool_id: &str) -> Option<&str> {
+        self.job_snapshot
+            .tools
+            .iter()
+            .find(|t| t.id == tool_id)
+            .map(|t| t.name.as_str())
     }
     fn stages(&self) -> &[ExecutionStage] {
         &self.stages

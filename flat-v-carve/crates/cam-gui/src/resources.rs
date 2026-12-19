@@ -21,7 +21,7 @@ pub(crate) fn library_fits(geometry: &LibraryGeometry, role: AssignmentRole) -> 
         }
         AssignmentRole::Vbit => matches!(geometry, LibraryGeometry::Vbit(_)),
         AssignmentRole::Knife => matches!(geometry, LibraryGeometry::DragKnife(_)),
-        AssignmentRole::Pen => false,
+        AssignmentRole::Pen => matches!(geometry, LibraryGeometry::Pen),
         AssignmentRole::Drill => matches!(geometry, LibraryGeometry::Drill(_)),
     }
 }
@@ -257,10 +257,18 @@ impl ResourceCommand {
         // command's assignment, even when a knife or carving operation comes
         // first in a mixed job.
         match self {
-            Self::SelectLibraryTool { catalog, tool, operation, role: AssignmentRole::Drill } => {
+            Self::SelectLibraryTool { catalog, tool, role: AssignmentRole::Pen, .. }
+                if catalog.library.tool(tool).is_ok_and(|t| !t.pen_presets.is_empty()) =>
+                return vec![2, 10, 126, 32, 33],
+            Self::ApplyToolProfile { role: AssignmentRole::Pen, .. } => return vec![2, 10, 126, 32, 33],
+            Self::Apply { role: AssignmentRole::Pen, .. }
+            | Self::Reset { role: AssignmentRole::Pen, .. }
+            | Self::Reapply { role: AssignmentRole::Pen, .. }
+            | Self::Clear { role: AssignmentRole::Pen, .. } => return vec![2, 10, 126],
+            Self::SelectLibraryTool { catalog, tool, operation, role: role @ (AssignmentRole::Drill | AssignmentRole::Pen) } => {
                 return core::add_library_tool(job, &catalog.library, &catalog.id, tool)
                     .map(|(added, id)| Self::UseTool {
-                        operation: operation.clone(), role: AssignmentRole::Drill, tool: id,
+                        operation: operation.clone(), role: *role, tool: id,
                     }.clear_fields(&added.job))
                     .unwrap_or_default();
             }
@@ -413,6 +421,23 @@ impl ResourceCommand {
                 tool,
                 preset,
                 operation,
+                role: AssignmentRole::Pen,
+            } => {
+                catalog.validate()?;
+                core::apply_library_pen(
+                    job,
+                    &operation,
+                    &catalog.library,
+                    &catalog.id,
+                    &tool,
+                    Some(&preset),
+                )
+            }
+            Self::ApplyToolProfile {
+                catalog,
+                tool,
+                preset,
+                operation,
                 role,
             } => {
                 let selected = Self::SelectLibraryTool {
@@ -467,11 +492,16 @@ impl ResourceCommand {
                 role,
             } => {
                 catalog.validate()?;
-                let (added, id) = core::add_library_tool(job, &catalog.library, &catalog.id, &tool)
-                    .map_err(|e| e.to_string())?;
-                let mut selected = core::use_job_tool(&added.job, &operation, role, &id)
-                    .map_err(|e| e.to_string())?
-                    .job;
+                let mut selected = core::apply_tool_to_assignment(
+                    job,
+                    &operation,
+                    role,
+                    &catalog.library,
+                    &catalog.id,
+                    &tool,
+                )
+                .map_err(|e| e.to_string())?
+                .job;
                 if let Some(direction) = catalog
                     .library
                     .tool(&tool)
@@ -574,9 +604,7 @@ pub fn capture_tool(tool: &v5::JobToolV5, id: String, name: String) -> Result<Li
         }),
         ToolGeometry::Vbit(g) => LibraryGeometry::Vbit(g),
         ToolGeometry::DragKnife(g) => LibraryGeometry::DragKnife(g),
-        ToolGeometry::Pen => {
-            return Err("Pens are assigned directly from the job in the plot editor".into());
-        }
+        ToolGeometry::Pen => LibraryGeometry::Pen,
         ToolGeometry::Drill(g) => LibraryGeometry::Drill(g),
     };
     let result = LibraryTool {
@@ -590,6 +618,7 @@ pub fn capture_tool(tool: &v5::JobToolV5, id: String, name: String) -> Result<Li
         ramp_capable: tool.capabilities.ramp_capable,
         plunge_capable: tool.capabilities.plunge_capable,
         cutting_presets: vec![],
+        pen_presets: vec![],
         knife_cutting_presets: vec![],
     };
     result.validate().map_err(|e| e.to_string())?;

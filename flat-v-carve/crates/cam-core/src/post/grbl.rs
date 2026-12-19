@@ -1,4 +1,4 @@
-//! Checked file export for upstream three-axis Grbl 1.1 in spindle mode.
+//! Checked three-axis Grbl export with opt-in FluidNC manual changes.
 mod blocks;
 #[cfg(test)]
 mod tests;
@@ -20,6 +20,17 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// One uninterrupted use of a tool, including the pre-installed first tool.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FluidNcToolRun {
+    pub tool_number: u32,
+    pub tool_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool_name: String,
+    pub first_stage_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManualSetup {
@@ -27,6 +38,8 @@ pub struct ManualSetup {
     pub work_offset: String,
     pub work_zero: WorkZero,
     pub clearance_work_z_mm: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fluidnc_tool_runs: Vec<FluidNcToolRun>,
     pub instructions: String,
 }
 
@@ -40,6 +53,9 @@ struct Process {
 struct Run<'a> {
     process: Process,
     motions: MachineMoves<'a>,
+    tool_number: Option<u32>,
+    prompt: Option<String>,
+    pen_xy_budget: Option<f64>,
 }
 
 fn process(intent: &ProcessIntent, stage_id: &str, profile: &GrblProfile) -> Result<Process> {
@@ -106,18 +122,23 @@ pub fn export_bundle(
             "Grbl profile clearance differs from planned setup clearance",
         ));
     }
-    let runs = super::machine::stage_runs(plan)?
+    let mut runs = super::machine::stage_runs(plan)?
         .into_iter()
         .map(|run| {
             Ok(Run {
                 process: process(&run.intent, &run.stage.stage_id, profile)?,
                 motions: run.motions,
+                tool_number: None,
+                prompt: None,
+                pen_xy_budget: None,
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let groups = file_groups(plan.stages(), OutputLayout::SequentialFiles);
-    if layout == OutputLayout::OneProgram && groups.len() > 1 {
-        let stage = &plan.stages()[groups[1].0];
+    let tool_groups = file_groups(plan.stages(), OutputLayout::SequentialFiles);
+    let fluidnc = layout == OutputLayout::OneProgram && !profile.grbl_tool_change.separate_files();
+    let change_in_program = layout == OutputLayout::OneProgram && tool_groups.len() > 1;
+    if change_in_program && profile.grbl_tool_change.separate_files() {
+        let stage = &plan.stages()[tool_groups[1].0];
         return Err(error(
             "GRBL_TOOL_CHANGE",
             format!(
@@ -126,6 +147,42 @@ pub fn export_bundle(
             ),
         ));
     }
+    let mut numbers = std::collections::BTreeMap::new();
+    let mut fluidnc_tool_runs = Vec::new();
+    for &(start, end) in &tool_groups {
+        let stages = &plan.stages()[start..end];
+        // Keep the pen readback budget local to its tool even in a mixed file.
+        let pen_only = stages
+            .iter()
+            .all(|s| s.role == crate::sequence::StageRole::Plot);
+        let number = if fluidnc {
+            let first = &stages[0];
+            let next = numbers.len() as u32 + 1;
+            let number = *numbers.entry(&first.tool_id).or_insert(next);
+            let name = plan.tool_name(&first.tool_id).unwrap_or(&first.tool_id);
+            runs[start].prompt = Some(blocks::tool_prompt(number, name, &first.tool_id));
+            fluidnc_tool_runs.push(FluidNcToolRun {
+                tool_number: number,
+                tool_id: first.tool_id.clone(),
+                tool_name: name.into(),
+                first_stage_id: first.stage_id.clone(),
+            });
+            Some(number)
+        } else {
+            None
+        };
+        for run in &mut runs[start..end] {
+            run.tool_number = number;
+            if pen_only {
+                run.pen_xy_budget = plan.tolerances().motion_tolerance_mm.map(|mm| mm * 0.5);
+            }
+        }
+    }
+    let groups = if change_in_program {
+        vec![(0, runs.len())]
+    } else {
+        tool_groups
+    };
     let origin = crate::setup::resolve_work_zero_setup(plan.setup())?;
     let frame = Position {
         x: origin.x_mm,
@@ -138,11 +195,23 @@ pub fn export_bundle(
         work_offset: profile.work_offset.clone(),
         work_zero: plan.setup().work_zero.clone(),
         clearance_work_z_mm: clearance,
-        instructions: concat!(
-            "Run files in manifest order on the same stock. Before each file fit its toolId, ",
-            "preserve work XY and touch off Z at the job datum. Start in spindle mode with ",
-            "G92 and tool-length offsets inactive and a clear vertical path to clearanceWorkZMm."
-        )
+        fluidnc_tool_runs,
+        instructions: if change_in_program {
+            concat!(
+                "FluidNC only. Home first, fit T1 and set work zero with G92 and length offsets inactive. ",
+                "Use one spindle and a parking-only m6_macro that raises Z above clearance before XY. ",
+                "Wait for Hold and a stopped spindle. Isolate spindle power before changing tools. ",
+                "All tools must preserve work Z. Clear the machine, restore power and press Resume."
+            )
+        } else if fluidnc {
+            "Fit T1 and set work zero before starting. Keep G92 and length offsets inactive. This program has no tool changes."
+        } else {
+            concat!(
+                "Run files in manifest order on the same stock. Before each file fit its toolId, ",
+                "preserve work XY and touch off Z at the job datum. Start in spindle mode with ",
+                "G92 and tool-length offsets inactive and a clear vertical path to clearanceWorkZMm."
+            )
+        }
         .into(),
     };
     let hash = |e: serde_json::Error| error("POST_JSON", e.to_string());
@@ -193,7 +262,10 @@ pub fn export_bundle(
             continue;
         }
         let motion_profile = MotionProfileReport::from_stages(
-            plan.stages().iter().map(|s| (s, None, None)),
+            plan.stages()
+                .iter()
+                .zip(&runs)
+                .map(|(s, r)| (s, r.tool_number, None)),
             plan.motions(),
             profile.decimal_places,
             places,

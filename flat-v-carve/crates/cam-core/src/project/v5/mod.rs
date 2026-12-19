@@ -431,6 +431,13 @@ pub enum CuttingBaseline {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_stepdown_mm: Option<f64>,
     },
+    Pen {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draw_feed_mm_min: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lower_feed_mm_min: Option<f64>,
+        compression_mm: f64,
+    },
 }
 
 impl CuttingBaseline {
@@ -460,6 +467,15 @@ impl CuttingBaseline {
                 *swivel_feed_mm_min,
                 *max_stepdown_mm,
             ],
+            Self::Pen {
+                draw_feed_mm_min,
+                lower_feed_mm_min,
+                compression_mm,
+            } => {
+                number(*draw_feed_mm_min, "pen baseline drawing feed", true)?;
+                number(*lower_feed_mm_min, "pen baseline lowering feed", true)?;
+                return number(Some(*compression_mm), "pen baseline compression", false);
+            }
         };
         for value in values {
             // Baselines copy library preset values, which may legitimately
@@ -622,6 +638,11 @@ pub struct AppliedMachineConfiguration {
         skip_serializing_if = "crate::post::machine::Controller::is_linuxcnc"
     )]
     pub controller: crate::post::machine::Controller,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::post::machine::GrblToolChange::separate_files"
+    )]
+    pub grbl_tool_change: crate::post::machine::GrblToolChange,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub counterclockwise_spindle: bool,
     pub origin: ConfigurationOrigin,
@@ -659,6 +680,12 @@ pub struct AppliedMachineConfiguration {
 
 impl AppliedMachineConfiguration {
     fn validate(&self) -> Result<()> {
+        if self.controller.is_linuxcnc() && !self.grbl_tool_change.separate_files() {
+            return Err(error(
+                "PROJECT_MACHINE",
+                "FluidNC tool changes require a Grbl profile",
+            ));
+        }
         short_label(
             &self.origin.configuration_id,
             "machine_configuration.origin.id",
@@ -876,6 +903,8 @@ pub struct PlotSettingsV5 {
     pub lower_feed_mm_min: Option<f64>,
     #[serde(default)]
     pub compression_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_profile: Option<AppliedProfile>,
     /// Distance to leave undrawn at the end of each closed stroke, in setup mm.
     #[serde(default, skip_serializing_if = "zero_gap")]
     pub closure_gap_mm: f64,
@@ -1319,6 +1348,12 @@ impl CamJobV5 {
                     number(s.draw_feed_mm_min, "plot.draw_feed_mm_min", true)?;
                     number(s.lower_feed_mm_min, "plot.lower_feed_mm_min", true)?;
                     number(Some(s.compression_mm), "plot.compression_mm", false)?;
+                    if let Some(profile) = &s.applied_profile {
+                        profile.validate()?;
+                        if !matches!(profile.baseline, CuttingBaseline::Pen { .. }) {
+                            return Err(error("PROJECT_PARAMETER", "plot requires a pen profile"));
+                        }
+                    }
                     number(Some(s.closure_gap_mm), "plot.closure_gap_mm", false)?;
                     (None, None)
                 }

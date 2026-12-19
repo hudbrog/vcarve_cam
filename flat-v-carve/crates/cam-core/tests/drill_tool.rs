@@ -114,6 +114,7 @@ fn library() -> ToolLibrary {
             ramp_capable: None,
             plunge_capable: None,
             cutting_presets: vec![],
+            pen_presets: vec![],
             knife_cutting_presets: vec![],
         }],
         ..ToolLibrary::default()

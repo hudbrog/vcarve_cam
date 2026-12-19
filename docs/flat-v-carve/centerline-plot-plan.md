@@ -21,7 +21,9 @@ Use the catalogue's tolerance-bounded polylines. Keep spindle and coolant off th
 
 ## Editor and export
 
-Choose **Operations → Add Centerline Plot**. In **Paths**, check individual paths, choose **Select all** to include every path, or choose **Select all in** a named layer to select just its paths. Bulk selection replaces the drawing order with the matching paths in list order. Use the up and down arrows to reorder them. In **Pen**, choose the job pen and enter drawing and lowering feeds in mm/min. A new operation creates a passive Pen tool. Its feeds belong to the operation. Changing the pen clears its feeds and compression so the replacement holder can be calibrated separately.
+Choose **Operations → Add Centerline Plot**. In **Paths**, check individual paths, choose **Select all** to include every path, or choose **Select all in** a named layer to select just its paths. Bulk selection replaces the drawing order with the matching paths in list order. Use the up and down arrows to reorder them.
+
+A new operation creates a passive Pen tool. In **Pen → Change tool…**, choose a library pen and review its [plot profile](tool-library.md#pens-for-centerline-plot). **Use pen** copies the selected profile's drawing feed, lowering feed and compression into this operation. The default profile is preselected for a new pen assignment. Edit any of the three values locally or use **More… → Reset pen overrides** to restore the copy. Switching to a different pen without a profile clears both feeds and sets compression to zero.
 
 The plot picker skips paths with no drawable length. If a saved job already includes them, choose **Paths → Remove undrawable paths** to remove them together and preserve the drawing order of the remaining paths.
 

@@ -366,10 +366,15 @@ impl App {
                     ctx,
                 );
             }
+            let is_pen = tool.geometry == Some(ToolGeometry::Pen);
             if button(
                 ui,
-                "Edit copied geometry",
-                tool.geometry != Some(ToolGeometry::Pen),
+                if is_pen {
+                    "Edit pen name"
+                } else {
+                    "Edit copied geometry"
+                },
+                true,
             )
             .clicked()
             {
@@ -410,7 +415,12 @@ impl App {
                 );
             }
             ui.horizontal(|ui| {
-                if button(ui, "Apply copied geometry", ready).clicked() {
+                let apply = if matches!(draft.geometry, LibraryGeometry::Pen) {
+                    "Apply pen name"
+                } else {
+                    "Apply copied geometry"
+                };
+                if button(ui, apply, ready).clicked() {
                     let mut target = tool.clone();
                     target.name = draft.name;
                     target.assembly = draft.assembly;
@@ -425,6 +435,7 @@ impl App {
                         }
                         LibraryGeometry::Vbit(g) => ToolGeometry::Vbit(g),
                         LibraryGeometry::DragKnife(g) => ToolGeometry::DragKnife(g),
+                        LibraryGeometry::Pen => ToolGeometry::Pen,
                         LibraryGeometry::Drill(g) => ToolGeometry::Drill(g),
                     });
                     self.resource_command(R::EditTool { tool: target }, ctx);

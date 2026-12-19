@@ -15,7 +15,35 @@ use super::*;
 use crate::resources::{ResourceCommand as R, library_fits};
 use cam_core::project::ToolGeometry;
 use cam_core::project::v5::resources::{self as core, AssignmentRole as Role, ProfileStatus};
-use cam_core::tool_library::LibraryGeometry;
+use cam_core::tool_library::{LibraryGeometry, LibraryTool, PenPreset};
+
+fn pen_profile_preview(ui: &mut egui::Ui, profile: &PenPreset) {
+    let feed = |value: Option<f64>| value.map_or_else(|| "unset".into(), |v| format!("{v} mm/min"));
+    ui.small(format!(
+        "Draw XY {} · Lower Z {} · Compression {} mm",
+        feed(profile.draw_feed_mm_min),
+        feed(profile.lower_feed_mm_min),
+        profile.compression_mm
+    ));
+}
+
+// A renamed or otherwise edited snapshot is a local pen. Never bind it to
+// a different pen just because their original library IDs match.
+fn saved_job_pen<'a>(
+    catalog: &'a crate::resources::Catalog,
+    job: &CamJobV5,
+    id: &str,
+) -> Option<&'a LibraryTool> {
+    let pen = job.tools.iter().find(|t| t.id == id)?;
+    let origin = pen.library_origin.as_ref()?;
+    let tool = catalog.library.tool(&origin.tool_id).ok()?;
+    (origin.library_id == catalog.id
+        && matches!(tool.geometry, LibraryGeometry::Pen)
+        && pen.name == tool.name
+        && pen.assembly == tool.assembly
+        && !tool.pen_presets.is_empty())
+    .then_some(tool)
+}
 
 /// One assignment's cutter, with the words its editor uses. The probes are the
 /// stable names the framework tests and the browser tours address.
@@ -87,6 +115,13 @@ impl Cutter {
     /// A drag knife's assignment.
     pub(super) fn knife(operation: &str) -> Self {
         Self::new(operation, Role::Knife, "Knife", "Knife")
+    }
+
+    pub(super) fn pen(operation: &str) -> Self {
+        let mut pen = Self::new(operation, Role::Pen, "Pen", "Pen");
+        pen.change_probe = "Pen tool".into();
+        pen.clear_label = "Clear pen settings".into();
+        pen
     }
 
     /// A drill operation's single assignment.
@@ -162,6 +197,9 @@ impl App {
             self.operation_picker = if changing { None } else { Some(index) };
             self.resources.role = cutter.role;
             self.resources.picker_job_tools[index] = state.tool_id.clone();
+            if cutter.role == Role::Pen {
+                self.select_current_pen(&state);
+            }
         }
         if self.operation_picker == Some(index) {
             let modal = egui::Modal::new(egui::Id::new((
@@ -177,7 +215,11 @@ impl App {
                     .find(|op| op.id == cutter.operation)
                     .unwrap();
                 ui.heading(format!("{} · {}", operation.name, cutter.prefix));
-                ui.small("Choose a cutter and review its geometry before applying.");
+                if cutter.role == Role::Pen {
+                    ui.small("Choose a pen and review its profile. You can adjust the copied values in this operation.");
+                } else {
+                    ui.small("Choose a cutter and review its geometry before applying.");
+                }
                 ui.separator();
                 let scroll = egui::ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 180.).max(100.))
@@ -208,6 +250,25 @@ impl App {
         }
         ui.separator();
         self.cutting_profile(ui, ctx, cutter, &state);
+    }
+
+    fn select_current_pen(&mut self, state: &core::AssignmentStatus) {
+        let index = role_index(Role::Pen);
+        let origin = self
+            .document
+            .as_ref()
+            .and_then(|d| d.job.tools.iter().find(|t| t.id == state.tool_id))
+            .and_then(|t| t.library_origin.as_ref());
+        self.resources.picker_tools[index] = origin.map(|o| o.tool_id.clone()).unwrap_or_default();
+        self.resources.picker_profiles[index] = state
+            .applied
+            .as_ref()
+            .filter(|p| {
+                origin
+                    .is_some_and(|o| o.tool_id == p.library_tool_id && o.library_id == p.library_id)
+            })
+            .map(|p| p.preset_id.clone())
+            .unwrap_or_default();
     }
 
     /// The job's own tool snapshots, filtered to this assignment's role.
@@ -256,7 +317,9 @@ impl App {
                     let fits = tool
                         .geometry
                         .as_ref()
-                        .is_none_or(|geometry| geometry_fits(geometry, cutter.role));
+                        .map_or(cutter.role != Role::Pen, |geometry| {
+                            geometry_fits(geometry, cutter.role)
+                        });
                     if !fits {
                         continue;
                     }
@@ -301,6 +364,21 @@ impl App {
                 None => "Never configured".into(),
             });
         }
+        let saved_pen = self
+            .resources
+            .base
+            .as_ref()
+            .filter(|_| cutter.role == Role::Pen && selected != status.tool_id)
+            .and_then(|base| {
+                saved_job_pen(&base.snapshot, job, &selected).map(|tool| (&base.snapshot, tool))
+            });
+        if let Some((_, tool)) = saved_pen {
+            let profile = &tool.pen_presets[0];
+            ui.label(format!("Default profile · {}", profile.name));
+            pen_profile_preview(ui, profile);
+        } else if cutter.role == Role::Pen && selected != status.tool_id {
+            ui.small("No matching saved profile. Switching pens clears feeds and compression.");
+        }
         if button(
             ui,
             "Use selected job tool",
@@ -311,14 +389,21 @@ impl App {
         )
         .clicked()
         {
-            self.resource_command(
+            let command = if let Some((catalog, tool)) = saved_pen {
+                R::SelectLibraryTool {
+                    operation: cutter.operation.clone(),
+                    role: Role::Pen,
+                    catalog: catalog.clone(),
+                    tool: tool.id.clone(),
+                }
+            } else {
                 R::UseTool {
                     operation: cutter.operation.clone(),
                     role: cutter.role,
                     tool: selected,
-                },
-                ctx,
-            );
+                }
+            };
+            self.resource_command(command, ctx);
             self.operation_picker = None;
         }
         if button(ui, &cutter.clear_label, self.active.is_none()).clicked() {
@@ -331,7 +416,9 @@ impl App {
             );
             self.operation_picker = None;
         }
-        ui.small("Choosing another job tool clears this assignment's cutting values; enter values for the chosen cutter.");
+        if cutter.role != Role::Pen {
+            ui.small("Choosing another job tool clears this assignment's cutting values; enter values for the chosen cutter.");
+        }
     }
 
     /// The loaded library's matching tools and cutting profiles.
@@ -399,6 +486,7 @@ impl App {
             return;
         };
         ui.label(match &tool.geometry {
+            LibraryGeometry::Pen => "Passive pen".into(),
             LibraryGeometry::Endmill(g) => format!(
                 "Endmill · Ø {} mm · {} mm cutting length",
                 g.diameter_mm, g.cutting_length_mm
@@ -422,36 +510,55 @@ impl App {
                 "Saved library version shown. Unsaved edits are excluded.",
             );
         }
-        let profiles: Vec<_> = tool
-            .cutting_presets
-            .iter()
-            .map(|p| (&p.id, &p.name))
-            .chain(tool.knife_cutting_presets.iter().map(|p| (&p.id, &p.name)))
-            .collect();
-        let profile_combo = egui::ComboBox::from_id_salt(("library-profile", index))
-            .selected_text(
-                profiles
-                    .iter()
-                    .find(|(id, _)| **id == chosen_preset)
-                    .map_or("Tool only (no profile)", |(_, name)| name.as_str()),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut chosen_preset, String::new(), "Tool only (no profile)");
-                for (id, name) in &profiles {
-                    let r = ui.selectable_value(&mut chosen_preset, (*id).clone(), name.as_str());
-                    observe_control(&format!("{prefix} library profile {id}"), r.rect);
-                }
-            });
-        observe_control(
-            &format!("{prefix} library profile"),
-            profile_combo.response.rect,
-        );
+        let profiles: Vec<_> = tool.profiles().collect();
+        if cutter.role == Role::Pen && !profiles.iter().any(|(id, _)| **id == chosen_preset) {
+            chosen_preset = profiles
+                .first()
+                .map(|(id, _)| (*id).clone())
+                .unwrap_or_default();
+        }
+        if cutter.role != Role::Pen || !profiles.is_empty() {
+            let profile_combo = egui::ComboBox::from_id_salt(("library-profile", index))
+                .selected_text(
+                    profiles
+                        .iter()
+                        .find(|(id, _)| **id == chosen_preset)
+                        .map_or("Tool only (no profile)", |(_, name)| name.as_str()),
+                )
+                .show_ui(ui, |ui| {
+                    if cutter.role != Role::Pen {
+                        ui.selectable_value(
+                            &mut chosen_preset,
+                            String::new(),
+                            "Tool only (no profile)",
+                        );
+                    }
+                    for (id, name) in &profiles {
+                        let r =
+                            ui.selectable_value(&mut chosen_preset, (*id).clone(), name.as_str());
+                        observe_control(&format!("{prefix} library profile {id}"), r.rect);
+                    }
+                });
+            observe_control(
+                &format!("{prefix} library profile"),
+                profile_combo.response.rect,
+            );
+        }
+        if cutter.role == Role::Pen {
+            if let Ok(p) = tool.pen_preset(&chosen_preset) {
+                pen_profile_preview(ui, p);
+            } else {
+                ui.small("No saved profile. Enter feeds and compression in the operation.");
+            }
+        }
         self.resources.picker_profiles[index] = chosen_preset.clone();
         let valid =
             chosen_preset.is_empty() || profiles.iter().any(|(id, _)| **id == chosen_preset);
         let apply = ui.add_enabled(
             valid && self.active.is_none() && self.io.is_none(),
-            egui::Button::new(if chosen_preset.is_empty() {
+            egui::Button::new(if cutter.role == Role::Pen {
+                "Use pen"
+            } else if chosen_preset.is_empty() {
                 "Use tool only"
             } else {
                 "Apply tool & profile"
@@ -499,6 +606,9 @@ impl App {
                     _ => "Modified for this job",
                 });
             }
+            None if cutter.role == Role::Pen => {
+                ui.small("Custom pen settings · no profile applied");
+            }
             None => {
                 ui.small("Custom cutting values · no profile applied");
             }
@@ -511,7 +621,9 @@ impl App {
                 self.resources.role = cutter.role;
                 let index = role_index(cutter.role);
                 self.resources.picker_job_tools[index] = state.tool_id.clone();
-                if let Some(applied) = &state.applied {
+                if cutter.role == Role::Pen {
+                    self.select_current_pen(state);
+                } else if let Some(applied) = &state.applied {
                     self.resources.picker_tools[index] = applied.library_tool_id.clone();
                     self.resources.picker_profiles[index] = applied.preset_id.clone();
                 }
@@ -732,6 +844,14 @@ mod tests {
                 change: "Change knife tool",
                 profiles: "Knife profiles",
                 assignment: "Knife assignment tool",
+            },
+            Case {
+                kind: Some(Kind::CenterlinePlot),
+                operation_tab: 1,
+                noun: "Pen",
+                change: "Pen tool",
+                profiles: "Pen profiles",
+                assignment: "Pen assignment tool",
             },
             Case {
                 kind: Some(Kind::Drill),

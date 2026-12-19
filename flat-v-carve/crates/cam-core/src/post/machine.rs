@@ -124,10 +124,28 @@ impl Controller {
     }
 }
 
+/// Only FluidNC with a parking macro can change tools inside one Grbl program.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrblToolChange {
+    #[default]
+    SeparateFiles,
+    #[serde(rename = "fluidnc_m6")]
+    FluidNcM6,
+}
+
+impl GrblToolChange {
+    pub fn separate_files(&self) -> bool {
+        *self == Self::SeparateFiles
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrblProfile {
     pub controller: Controller,
+    #[serde(default, skip_serializing_if = "GrblToolChange::separate_files")]
+    pub grbl_tool_change: GrblToolChange,
     pub schema_version: u32,
     pub id: String,
     pub work_offset: String,

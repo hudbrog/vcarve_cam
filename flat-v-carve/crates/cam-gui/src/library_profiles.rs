@@ -3,6 +3,14 @@ use super::*;
 
 impl App {
     pub(super) fn library_profiles(&mut self, ui: &mut egui::Ui, tool: &mut LibraryTool) {
+        if let Some(first) = tool.pen_presets.first()
+            && !tool
+                .pen_presets
+                .iter()
+                .any(|p| p.id == self.resources.preset)
+        {
+            self.resources.preset = first.id.clone();
+        }
         if ui.available_width() >= 620. {
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
@@ -20,17 +28,9 @@ impl App {
             });
         } else {
             let selected = tool
-                .cutting_presets
-                .iter()
-                .find(|p| p.id == self.resources.preset)
-                .map(|p| p.name.as_str())
-                .or_else(|| {
-                    tool.knife_cutting_presets
-                        .iter()
-                        .find(|p| p.id == self.resources.preset)
-                        .map(|p| p.name.as_str())
-                })
-                .unwrap_or("Tool only");
+                .profiles()
+                .find(|(id, _)| **id == self.resources.preset)
+                .map_or("Tool only", |(_, name)| name.as_str());
             let menu = ui.menu_button(format!("Profile · {selected}"), |ui| {
                 ui.set_width(220.);
                 self.library_profile_list(ui, tool);
@@ -46,14 +46,12 @@ impl App {
             .max_height(180.)
             .min_scrolled_height(28.)
             .show(ui, |ui| {
-                let r = ui.selectable_value(&mut self.resources.preset, String::new(), "Tool only");
-                observe_control("Library profile none", r.rect);
-                for (id, name) in tool
-                    .cutting_presets
-                    .iter()
-                    .map(|p| (&p.id, &p.name))
-                    .chain(tool.knife_cutting_presets.iter().map(|p| (&p.id, &p.name)))
-                {
+                if tool.pen_presets.is_empty() {
+                    let r =
+                        ui.selectable_value(&mut self.resources.preset, String::new(), "Tool only");
+                    observe_control("Library profile none", r.rect);
+                }
+                for (id, name) in tool.profiles() {
                     let r = ui
                         .add_sized(
                             [ui.available_width(), 28.],
@@ -72,10 +70,10 @@ impl App {
     }
 
     fn profile_details(&mut self, ui: &mut egui::Ui, tool: &mut LibraryTool) {
-        if matches!(tool.geometry, LibraryGeometry::DragKnife(_)) {
-            self.knife_library_profiles(ui, tool);
-        } else {
-            self.milling_profile_details(ui, tool);
+        match tool.geometry {
+            LibraryGeometry::Pen => self.pen_library_profiles(ui, tool),
+            LibraryGeometry::DragKnife(_) => self.knife_library_profiles(ui, tool),
+            _ => self.milling_profile_details(ui, tool),
         }
     }
 

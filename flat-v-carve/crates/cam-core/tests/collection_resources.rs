@@ -324,6 +324,7 @@ fn library() -> ToolLibrary {
                 stepover_mm: None,
             },
         ],
+        pen_presets: vec![],
         knife_cutting_presets: vec![],
     };
     let knife = LibraryTool {
@@ -338,6 +339,7 @@ fn library() -> ToolLibrary {
         ramp_capable: None,
         plunge_capable: None,
         cutting_presets: vec![],
+        pen_presets: vec![],
         knife_cutting_presets: vec![KnifeCuttingPreset {
             id: "card".into(),
             name: "Card stock".into(),
@@ -860,6 +862,7 @@ fn tool_application_clears_only_on_tool_change_and_copies_provenance() {
         ramp_capable: None,
         plunge_capable: None,
         cutting_presets: vec![],
+        pen_presets: vec![],
         knife_cutting_presets: vec![],
     };
     let mut with_other = library();
@@ -971,6 +974,7 @@ fn scenario8_incomplete_snapshot_saves_and_mappings_follow_the_scope() {
     // An incomplete snapshot: only the origin and one empty mapping row.
     job.machine_configuration = Some(v5::AppliedMachineConfiguration {
         controller: Default::default(),
+        grbl_tool_change: Default::default(),
         counterclockwise_spindle: false,
         origin: v5::ConfigurationOrigin {
             configuration_id: "half-applied".into(),

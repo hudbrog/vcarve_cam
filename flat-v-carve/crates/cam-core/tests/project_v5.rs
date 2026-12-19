@@ -261,6 +261,7 @@ fn provenance_and_machine_configuration_round_trip() {
     }
     job.machine_configuration = Some(AppliedMachineConfiguration {
         controller: Default::default(),
+        grbl_tool_change: Default::default(),
         counterclockwise_spindle: false,
         origin: ConfigurationOrigin {
             configuration_id: "machine-1".into(),
@@ -309,6 +310,7 @@ fn machine_mapping_dangling_rows_are_inspection_issues() {
     let mut job = full_v5_job();
     job.machine_configuration = Some(AppliedMachineConfiguration {
         controller: Default::default(),
+        grbl_tool_change: Default::default(),
         counterclockwise_spindle: false,
         origin: ConfigurationOrigin {
             configuration_id: "machine-1".into(),

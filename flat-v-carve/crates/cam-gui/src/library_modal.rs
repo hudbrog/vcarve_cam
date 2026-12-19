@@ -157,10 +157,9 @@ impl App {
             if let Some(t) = self.resources.draft.library.tools.first() {
                 self.resources.tool = t.id.clone();
                 self.resources.preset = t
-                    .cutting_presets
-                    .first()
-                    .map(|p| p.id.clone())
-                    .or_else(|| t.knife_cutting_presets.first().map(|p| p.id.clone()))
+                    .profiles()
+                    .next()
+                    .map(|(id, _)| id.clone())
                     .unwrap_or_default();
             } else {
                 self.resources.tool.clear();
@@ -371,6 +370,7 @@ impl App {
                     ("New endmill", Role::Endmill),
                     ("New V-bit", Role::Vbit),
                     ("New drag knife", Role::Knife),
+                    ("New pen", Role::Pen),
                     ("New drill", Role::Drill),
                 ] {
                     if button(ui, label, count < 1000).clicked() {
@@ -399,7 +399,12 @@ impl App {
                 .map(|m| {
                     let summary = match m {
                         cam_core::post::machine::MachineProfile::Grbl(p) => {
-                            format!("Grbl 1.1 · {}", p.work_offset)
+                            let controller = if p.grbl_tool_change.separate_files() {
+                                "Grbl 1.1"
+                            } else {
+                                "FluidNC M6"
+                            };
+                            format!("{controller} · {}", p.work_offset)
                         }
                         cam_core::post::machine::MachineProfile::LinuxCnc(p)
                             if p.validate_shape().is_ok() =>
@@ -438,6 +443,9 @@ impl App {
                                 t.cutting_presets.len()
                             ),
                             LibraryGeometry::DragKnife(_) => "Drag knife".into(),
+                            LibraryGeometry::Pen => {
+                                format!("Pen · {} profiles", t.pen_presets.len())
+                            }
                             LibraryGeometry::Drill(g) => format!(
                                 "Drill · {} mm · {}° · {} profiles",
                                 g.diameter_mm,
@@ -500,11 +508,7 @@ impl App {
                                 .tools
                                 .iter()
                                 .find(|t| t.id == id)
-                                .and_then(|t| {
-                                    t.cutting_presets.first().map(|p| p.id.clone()).or_else(|| {
-                                        t.knife_cutting_presets.first().map(|p| p.id.clone())
-                                    })
-                                })
+                                .and_then(|t| t.profiles().next().map(|(id, _)| id.clone()))
                                 .unwrap_or_default();
                         }
                     }
@@ -667,14 +671,8 @@ impl App {
                     .tools
                     .iter()
                     .find(|t| t.id == self.resources.tool);
-                let has_preset = tool.is_some_and(|t| {
-                    t.cutting_presets
-                        .iter()
-                        .any(|p| p.id == self.resources.preset)
-                        || t.knife_cutting_presets
-                            .iter()
-                            .any(|p| p.id == self.resources.preset)
-                });
+                let has_preset =
+                    tool.is_some_and(|t| t.profiles().any(|(id, _)| *id == self.resources.preset));
                 let fits = tool.is_some_and(|t| {
                     crate::resources::library_fits(&t.geometry, self.resources.role)
                 });
@@ -774,7 +772,9 @@ impl App {
                 .iter()
                 .map(|t| t.id.clone()),
         );
-        let geometry = if role == Role::Knife {
+        let geometry = if role == Role::Pen {
+            LibraryGeometry::Pen
+        } else if role == Role::Knife {
             LibraryGeometry::DragKnife(cam_core::project::DragKnifeSpec {
                 blade_offset_mm: 0.,
                 max_cut_depth_mm: 0.,
@@ -803,7 +803,7 @@ impl App {
             })
         };
         self.resources.draft.library.tools.push(LibraryTool {
-            spindle_direction: (role != Role::Knife)
+            spindle_direction: (!matches!(role, Role::Knife | Role::Pen))
                 .then_some(cam_core::project::SpindleDirection::Clockwise),
             id: id.clone(),
             name: label.into(),
@@ -812,6 +812,7 @@ impl App {
             ramp_capable: None,
             plunge_capable: None,
             cutting_presets: vec![],
+            pen_presets: vec![],
             knife_cutting_presets: vec![],
         });
         self.resources.tool = id;
@@ -888,6 +889,123 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pens_are_saved_by_name_without_cutting_settings() {
+        let mut app = App::default();
+        app.library_new_tool("Ручка синяя", Role::Pen);
+        app.library_new_tool("Ручка красная", Role::Pen);
+        let saved = crate::resources::StoredCatalog::next(None, app.resources.draft).unwrap();
+        let tools = &saved.snapshot.library.tools;
+        assert_ne!(tools[0].id, tools[1].id);
+        assert_eq!(tools[0].name, "Ручка синяя");
+        for pen in tools {
+            assert!(crate::resources::library_fits(&pen.geometry, Role::Pen));
+            assert!(!crate::resources::library_fits(
+                &pen.geometry,
+                Role::Milling
+            ));
+            assert!(pen.spindle_direction.is_none());
+            let mut bad = pen.clone();
+            bad.ramp_capable = Some(true);
+            assert!(bad.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn capturing_a_pen_profile_and_making_it_default_fills_the_plot_editor() {
+        use crate::operation_authoring::{self, Kind};
+        let empty = operation_authoring::empty_job();
+        let job = operation_authoring::apply(
+            &empty,
+            operation_authoring::add(Kind::CenterlinePlot, &empty),
+        )
+        .unwrap();
+        let mut doc = Document::new(job);
+        doc.edit(2, "420".into()).unwrap();
+        doc.edit(10, "72".into()).unwrap();
+        doc.edit(126, "0.23".into()).unwrap();
+        let mut app = App {
+            document: Some(doc),
+            inspector_tab: 2,
+            operation_tab: 1,
+            ..Default::default()
+        };
+        app.port.use_inline_compute();
+        app.library_new_tool("Чернильная", Role::Pen);
+        app.resources.ready = true;
+        let ctx = egui::Context::default();
+        let frame = |app: &mut App, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 900.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    if app.resources.base.is_some() {
+                        app.inspector(ctx);
+                    } else {
+                        egui::CentralPanel::default().show(ctx, |ui| app.library_tools(ui, ctx));
+                    }
+                },
+            );
+        };
+        let click = |app: &mut App, label: &str| {
+            for _ in 0..3 {
+                CONTROLS.with(|c| c.borrow_mut().clear());
+                frame(app, vec![]);
+            }
+            let [x0, y0, x1, y1] = control_rect(label).unwrap_or_else(|| panic!("missing {label}"));
+            let pos = egui::pos2((x0 + x1) / 2., (y0 + y1) / 2.);
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(
+                app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    pointer(true),
+                    pointer(false),
+                ],
+            );
+        };
+        click(&mut app, "New pen profile");
+        click(&mut app, "Capture pen settings");
+        click(&mut app, "Make default");
+        let stored = StoredCatalog::next(None, app.resources.draft.clone()).unwrap();
+        let pen = &stored.snapshot.library.tools[0];
+        assert_eq!(pen.pen_presets.len(), 2);
+        assert_eq!(pen.pen_presets[0].draw_feed_mm_min, Some(420.));
+        let row = format!("Pen library tool {}", pen.id);
+        app.resources.base = Some(stored);
+        app.resources.dirty = false;
+        let doc = app.document.as_mut().unwrap();
+        doc.edit(2, "220".into()).unwrap();
+        doc.edit(10, "30".into()).unwrap();
+        doc.edit(126, "0".into()).unwrap();
+        click(&mut app, "Pen tool");
+        click(&mut app, "Pen library tool");
+        click(&mut app, &row);
+        click(&mut app, "Apply Pen library selection");
+        assert!(app.active.is_some(), "{}", app.status);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.active.is_some() && std::time::Instant::now() < deadline {
+            let _ = ctx.run(Default::default(), |ctx| app.ui(ctx));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.active.is_none(), "{}", app.status);
+        let doc = app.document.as_ref().unwrap();
+        assert_eq!(doc.text(2), "420");
+        assert_eq!(doc.text(10), "72");
+        assert_eq!(doc.text(126), "0.23");
+    }
 
     #[test]
     fn the_library_use_action_accepts_a_drill_for_a_drill_operation() {

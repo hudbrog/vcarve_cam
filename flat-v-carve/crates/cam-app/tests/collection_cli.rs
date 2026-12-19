@@ -89,6 +89,72 @@ fn grbl_applied_profile_round_trips_and_exports_through_the_cli() {
 }
 
 #[test]
+fn fluidnc_profile_selects_one_checked_program_and_allows_explicit_split() {
+    use sha2::{Digest, Sha256};
+    let scratch = Scratch::new("fluidnc");
+    let job = scratch.0.join("job.json");
+    let profile = fixture("fixtures/gui2/fluidnc-machine.json");
+    run_ok(
+        cam()
+            .args(["collection", "apply-machine"])
+            .arg(fixture("fixtures/gui2/flower.job.json"))
+            .arg("--profile")
+            .arg(&profile)
+            .args(["--name", "FluidNC", "--output"])
+            .arg(&job),
+    );
+    let resolved = scratch.0.join("resolved.json");
+    run_ok(
+        cam()
+            .args(["collection", "resolve-profile"])
+            .arg(&job)
+            .arg("--output")
+            .arg(&resolved),
+    );
+    assert_eq!(json(&resolved), json(&profile));
+    let dir = scratch.0.join("one");
+    run_ok(
+        cam()
+            .args(["collection", "export"])
+            .arg(&job)
+            .arg("--output")
+            .arg(&dir),
+    );
+    let manifest = json(&dir.join("manifest.json"));
+    assert_eq!(manifest["layout"], "one_program");
+    assert_eq!(manifest["files"].as_array().unwrap().len(), 1);
+    let runs = &manifest["manualSetup"]["fluidncToolRuns"];
+    assert_eq!(runs[0]["toolId"], "endmill");
+    assert_eq!(runs[1]["toolId"], "vbit");
+    let code = fs::read_to_string(dir.join("sequence.nc")).unwrap();
+    assert_eq!(
+        manifest["files"][0]["sha256"],
+        format!("{:x}", Sha256::digest(&code))
+    );
+    assert!(code.contains("G0 Z25\nM5\nM9\nT2 M6\n"));
+    assert!(code.contains("\nM0\nM61 Q2\nG21 G17 G90 G94\nG54\nG0 X"));
+    let split = scratch.0.join("split");
+    run_ok(
+        cam()
+            .args(["collection", "export"])
+            .arg(&job)
+            .args(["--layout", "sequential", "--output"])
+            .arg(&split),
+    );
+    assert_eq!(
+        json(&split.join("manifest.json"))["files"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for name in ["01-tool.nc", "02-tool.nc"] {
+        let code = fs::read_to_string(split.join(name)).unwrap();
+        assert!(!code.contains("M6") && !code.contains("M0"));
+    }
+}
+
+#[test]
 fn a_stored_document_exports_retained_files_matching_their_manifest() {
     let s = Scratch::new("export");
     // The stored document is already the one document model, and the fixture

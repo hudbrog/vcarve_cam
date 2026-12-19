@@ -449,6 +449,7 @@ fn knife_tool() -> LibraryTool {
         ramp_capable: None,
         plunge_capable: None,
         cutting_presets: vec![],
+        pen_presets: vec![],
         knife_cutting_presets: vec![KnifeCuttingPreset {
             id: "cardboard".into(),
             name: "Cardboard".into(),
@@ -460,6 +461,101 @@ fn knife_tool() -> LibraryTool {
             max_stepdown_mm: Some(1.),
         }],
     }
+}
+
+#[test]
+fn pen_profiles_round_trip_in_default_order_and_validate_for_pens_only() {
+    use cam_core::tool_library::PenPreset;
+    let mut library = ToolLibrary::from_json(
+        r#"{
+        "schema_version":1, "revision":0,
+        "tools":[{"id":"pen","name":"Red","geometry":{"kind":"pen"},"cutting_presets":[]}]
+    }"#,
+    )
+    .unwrap();
+    assert!(library.tools[0].pen_presets.is_empty());
+    let mut profile = PenPreset {
+        id: "paper".into(),
+        name: "Бумага".into(),
+        draw_feed_mm_min: Some(500.),
+        lower_feed_mm_min: Some(80.),
+        compression_mm: 0.2,
+    };
+    library = library
+        .changed(
+            0,
+            LibraryChange::AddPenPreset {
+                tool_id: "pen".into(),
+                preset: profile.clone(),
+            },
+        )
+        .unwrap();
+    library = library
+        .changed(
+            1,
+            LibraryChange::DuplicatePenPreset {
+                tool_id: "pen".into(),
+                preset_id: "paper".into(),
+                new_id: "film".into(),
+                name: "Film".into(),
+            },
+        )
+        .unwrap();
+    let mut library = ToolLibrary::from_json(&library.to_json().unwrap()).unwrap();
+    assert_eq!(library.tools[0].pen_presets[0].name, "Бумага");
+    assert_eq!(
+        library.tools[0].pen_preset("film").unwrap().compression_mm,
+        0.2
+    );
+    assert!(
+        library
+            .changed(
+                2,
+                LibraryChange::AddPenPreset {
+                    tool_id: "pen".into(),
+                    preset: profile.clone(),
+                }
+            )
+            .is_err()
+    );
+    let mut knife = knife_tool();
+    knife.pen_presets.push(profile.clone());
+    assert!(knife.validate().is_err());
+    for (draw, lower, compression) in [
+        (0., 1., 0.),
+        (1., -1., 0.),
+        (1., 1., -0.1),
+        (f64::INFINITY, 1., 0.),
+        (1., 1., f64::NAN),
+    ] {
+        let mut pen = library.tools[0].clone();
+        let p = &mut pen.pen_presets[0];
+        p.draw_feed_mm_min = Some(draw);
+        p.lower_feed_mm_min = Some(lower);
+        p.compression_mm = compression;
+        assert!(pen.validate().is_err());
+    }
+    profile.lower_feed_mm_min = None;
+    library = library
+        .changed(
+            2,
+            LibraryChange::ReplacePenPreset {
+                tool_id: "pen".into(),
+                preset: profile,
+            },
+        )
+        .unwrap();
+    assert_eq!(library.tools[0].pen_presets[0].lower_feed_mm_min, None);
+    library = library
+        .changed(
+            3,
+            LibraryChange::RemovePenPreset {
+                tool_id: "pen".into(),
+                preset_id: "paper".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(library.tools[0].pen_presets[0].id, "film");
 }
 
 fn knife_job() -> CamJob {

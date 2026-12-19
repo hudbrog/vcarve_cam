@@ -10,6 +10,9 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Action<'a> {
     Modal(&'a str),
+    SetTool(u32),
+    Park(u32),
+    Prompt(u32, &'a str),
     Z(f64),
     Xy(f64, f64),
     Rapid(Position),
@@ -24,11 +27,32 @@ enum Action<'a> {
     Spindle(SpindleDirection, f64),
 }
 
+// Keep names inside a single FluidNC comment. In particular, no parentheses,
+// comment terminators, real-time commands, controls or expression syntax.
+fn label_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | ',' | '+' | '/' | '°' | '×' | '№')
+}
+
+pub(super) fn tool_prompt(number: u32, name: &str, id: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| if label_char(c) { c } else { ' ' })
+        .collect();
+    let label = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let label = if label.is_empty() { id } else { &label };
+    let budget = 79 - format!("(MSG,T{number} - )").len();
+    if label.len() > budget {
+        format!("{}...", &label[..label.floor_char_boundary(budget - 3)])
+    } else {
+        label.to_owned()
+    }
+}
+
 fn actions<'a>(
-    runs: &[Run<'_>],
+    runs: &'a [Run<'_>],
     profile: &'a GrblProfile,
     zero: Position,
-    mut visit: impl FnMut(Action<'a>) -> Result<()>,
+    mut emit: impl FnMut(Action<'a>, Option<f64>) -> Result<()>,
 ) -> Result<()> {
     let work = |p: Position| Position {
         x: p.x - zero.x,
@@ -36,18 +60,46 @@ fn actions<'a>(
         z: p.z - zero.z,
     };
     let clearance = profile.clearance_z_mm - zero.z;
-    for mode in ["M5", "M9", "G21 G17 G90 G94", &profile.work_offset] {
-        visit(Action::Modal(mode))?;
+    let modes = ["G21 G17 G90 G94", &profile.work_offset];
+    for mode in ["M5", "M9"].into_iter().chain(modes) {
+        emit(Action::Modal(mode), None)?;
     }
     let mut previous = None;
     let mut spindle = PreparedSpindle::Off;
     let mut coolant = Coolant::Off;
+    let mut active_tool = None;
     for run in runs {
+        let mut visit = |action| emit(action, run.pen_xy_budget);
         let mut motions = run.motions.iter().peekable();
         let first = motions
             .peek()
             .ok_or_else(|| error("POST_EMPTY", "empty Grbl stage"))?;
         let entry = work(first.start);
+        let changing = active_tool.is_some() && active_tool != run.tool_number;
+        if let Some(number) = run.tool_number
+            && active_tool != Some(number)
+        {
+            let name = run.prompt.as_deref().ok_or_else(subset)?;
+            if changing {
+                // M6 runs a parking-only macro. Keep the mandatory stop in the
+                // checked file even when a controller has no macro configured.
+                visit(Action::Z(clearance))?;
+                visit(Action::Modal("M5"))?;
+                visit(Action::Modal("M9"))?;
+                visit(Action::Park(number))?;
+                visit(Action::Prompt(number, name))?;
+                visit(Action::Modal("M0"))?;
+                previous = None;
+                spindle = PreparedSpindle::Off;
+                coolant = Coolant::Off;
+            }
+            // T1 is already fitted. Record later changes only after resume.
+            visit(Action::SetTool(number))?;
+            if !changing {
+                visit(Action::Prompt(number, name))?;
+            }
+            active_tool = Some(number);
+        }
         if spindle != run.process.spindle && spindle != PreparedSpindle::Off {
             visit(Action::Modal("M5"))?;
         }
@@ -61,8 +113,17 @@ fn actions<'a>(
                     "disconnected stage entry is below job clearance",
                 ));
             }
-            visit(Action::Z(entry.z))?;
-            visit(Action::Xy(entry.x, entry.y))?;
+            if changing {
+                // Leave the parking area at the macro's high Z before lowering.
+                for mode in modes {
+                    visit(Action::Modal(mode))?;
+                }
+                visit(Action::Xy(entry.x, entry.y))?;
+                visit(Action::Z(entry.z))?;
+            } else {
+                visit(Action::Z(entry.z))?;
+                visit(Action::Xy(entry.x, entry.y))?;
+            }
         }
         if spindle != run.process.spindle
             && let PreparedSpindle::On { rpm, direction } = run.process.spindle
@@ -106,9 +167,9 @@ fn actions<'a>(
         }
         previous = Some(at);
     }
-    visit(Action::Z(clearance))?;
+    emit(Action::Z(clearance), None)?;
     for mode in ["M5", "M9", "M2"] {
-        visit(Action::Modal(mode))?;
+        emit(Action::Modal(mode), None)?;
     }
     Ok(())
 }
@@ -128,6 +189,9 @@ fn encode(action: Action<'_>, places: usize, start: Option<Position>) -> String 
     let xyz = |p: Position| format!("X{} Y{} Z{}", n(p.x), n(p.y), n(p.z));
     match action {
         Action::Modal(mode) => mode.into(),
+        Action::SetTool(n) => format!("M61 Q{n}"),
+        Action::Park(n) => format!("T{n} M6"),
+        Action::Prompt(n, name) => format!("(MSG,T{n} - {name})"),
         Action::Z(z) => format!("G0 Z{}", n(z)),
         Action::Xy(x, y) => format!("G0 X{} Y{}", n(x), n(y)),
         Action::Rapid(p) => format!("G0 {}", xyz(p)),
@@ -175,6 +239,7 @@ impl Cursor {
     }
     fn apply(&mut self, action: Action<'_>) {
         match action {
+            Action::Park(_) => *self = Self::default(),
             Action::Z(z) => self.z = Some(z),
             Action::Xy(x, y) => self.xy = Some((x, y)),
             Action::Rapid(p) | Action::Line(p, _) | Action::Arc { end: p, .. } => {
@@ -195,7 +260,7 @@ pub(super) fn program(
 ) -> Result<String> {
     let mut result = String::new();
     let mut at = Cursor::default();
-    actions(runs, profile, zero, |a| {
+    actions(runs, profile, zero, |a, _| {
         result.push_str(&encode(a, places, at.at()));
         result.push('\n');
         at.apply(a);
@@ -272,6 +337,20 @@ fn read_number(raw: &str) -> Result<f64> {
 }
 
 fn decode<'a>(line: &'a str, at: Option<Position>) -> Result<Action<'a>> {
+    if let Some(message) = line.strip_prefix("(MSG,T") {
+        let (number, name) = message
+            .strip_suffix(')')
+            .and_then(|s| s.split_once(" - "))
+            .ok_or_else(subset)?;
+        if line.len() > 79
+            || name.is_empty()
+            || !name.chars().all(label_char)
+            || !number.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(subset());
+        }
+        return Ok(Action::Prompt(number.parse().map_err(|_| subset())?, name));
+    }
     if !line.is_ascii() || line.bytes().filter(|b| *b != b' ').count() > 79 {
         return Err(error(
             "GRBL_BLOCK_LENGTH",
@@ -281,8 +360,18 @@ fn decode<'a>(line: &'a str, at: Option<Position>) -> Result<Action<'a>> {
     let mut words = line.split_ascii_whitespace();
     let first = words.next().ok_or_else(subset)?;
     let mut next = |c| number(words.next().ok_or_else(subset)?, c);
+    let tool = |prefix, suffix| {
+        line.strip_prefix(prefix)
+            .and_then(|s| s.strip_suffix(suffix))
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|&n| n > 0)
+            .ok_or_else(subset)
+    };
     let action = match first {
-        "M5" | "M9" | "M8" | "M2" | "G54" | "G55" | "G56" | "G57" | "G58" | "G59" => {
+        "M61" => return Ok(Action::SetTool(tool("M61 Q", "")?)),
+        t if t.starts_with('T') => return Ok(Action::Park(tool("T", " M6")?)),
+        "M0" | "M5" | "M9" | "M8" | "M2" | "G54" | "G55" | "G56" | "G57" | "G58" | "G59" => {
             Action::Modal(first)
         }
         "G21" if line == "G21 G17 G90 G94" => return Ok(Action::Modal(line)),
@@ -367,15 +456,31 @@ pub(super) fn verify(
     let near = |a: f64, b: f64| (a - b).abs() <= tol;
     let point = |a: Position, b: Position| near(a.x, b.x) && near(a.y, b.y) && near(a.z, b.z);
     let scalar = |a: f64, b: f64| (a - b).abs() <= b.abs() * 1e-6 && (b == 0. || a > 0.);
-    actions(runs, profile, zero, |want| {
+    actions(runs, profile, zero, |want, pen_xy_budget| {
         let (index, line) = lines.next().ok_or_else(subset)?;
         let got = decode(line, actual.at())?;
+        let xy_matches = |x: f64, y: f64, u: f64, v: f64| {
+            let Some(budget) = pen_xy_budget else {
+                return near(x, u) && near(y, v);
+            };
+            // Check the decimal words against the requested output resolution
+            // and the independently firmware-decoded XY against the pen budget.
+            let mut words = line.split_ascii_whitespace().skip(1);
+            let mut literal = |axis| words.next()?.strip_prefix(axis)?.parse::<f64>().ok();
+            literal('X').is_some_and(|word| near(word, u))
+                && literal('Y').is_some_and(|word| near(word, v))
+                && (x - u).hypot(y - v) <= budget
+        };
+        let linear_position =
+            |a: Position, b: Position| xy_matches(a.x, a.y, b.x, b.y) && near(a.z, b.z);
         let ok = match (got, want) {
             (Action::Modal(a), Action::Modal(b)) => a == b,
+            (Action::SetTool(a), Action::SetTool(b)) | (Action::Park(a), Action::Park(b)) => a == b,
+            (Action::Prompt(a, x), Action::Prompt(b, y)) => a == b && x == y,
             (Action::Z(a), Action::Z(b)) => near(a, b),
-            (Action::Xy(x, y), Action::Xy(u, v)) => near(x, u) && near(y, v),
-            (Action::Rapid(a), Action::Rapid(b)) => point(a, b),
-            (Action::Line(a, f), Action::Line(b, g)) => point(a, b) && scalar(f, g),
+            (Action::Xy(x, y), Action::Xy(u, v)) => xy_matches(x, y, u, v),
+            (Action::Rapid(a), Action::Rapid(b)) => linear_position(a, b),
+            (Action::Line(a, f), Action::Line(b, g)) => linear_position(a, b) && scalar(f, g),
             (Action::Dwell(a), Action::Dwell(b)) => scalar(a, b),
             (Action::Spindle(d, a), Action::Spindle(e, b)) => d == e && scalar(a, b),
             (
@@ -442,9 +547,35 @@ pub(super) fn verify(
         if let (Some(a), Some(b), Some(p), Some(q)) = (before, actual.at(), intended, expected.at())
         {
             let collapsed = a == b && p != q;
+            if pen_xy_budget.is_some() && matches!(want, Action::Line(..)) {
+                let (dx, dy) = (q.x - p.x, q.y - p.y);
+                if (p.xy() == q.xy() && a.xy() != b.xy())
+                    || (p.xy() != q.xy() && (b.x - a.x) * dx + (b.y - a.y) * dy < 0.)
+                {
+                    return Err(error(
+                        "POST_PRECISION",
+                        format!(
+                            "Grbl rounding changes the pen move direction at line {}",
+                            index + 1
+                        ),
+                    ));
+                }
+            }
             let arc_became_circle =
                 matches!(want, Action::Arc { .. }) && a.xy() == b.xy() && p.xy() != q.xy();
-            if collapsed || arc_became_circle {
+            if collapsed {
+                return Err(error(
+                    "POST_PRECISION",
+                    format!(
+                        "Grbl reads both ends of the move at line {} as the same position ({}, {}, {}); planned move from {p:?} to {q:?}",
+                        index + 1,
+                        a.x,
+                        a.y,
+                        a.z
+                    ),
+                ));
+            }
+            if arc_became_circle {
                 return Err(precision());
             }
         }

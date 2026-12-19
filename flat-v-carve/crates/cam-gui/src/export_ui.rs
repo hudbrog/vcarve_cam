@@ -106,6 +106,19 @@ fn prepared_summary(
             });
         }
     }
+    if let Some(runs) = manifest["manualSetup"]["fluidncToolRuns"].as_array() {
+        ui.strong("FluidNC tool order");
+        for (index, run) in runs.iter().enumerate() {
+            let id = run["toolId"].as_str().unwrap_or_default();
+            let name = run["toolName"].as_str().unwrap_or(id);
+            let when = if index == 0 {
+                "Before start".into()
+            } else {
+                format!("Pause {index}")
+            };
+            ui.label(format!("{when} · T{} · {name} ({id})", run["toolNumber"]));
+        }
+    }
     ui.add_space(4.);
     ui.strong("Included stages · execution order");
     for (index, id) in ids.iter().enumerate() {

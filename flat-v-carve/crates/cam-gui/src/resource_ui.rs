@@ -7,6 +7,8 @@ mod knife_library;
 mod library_modal;
 #[path = "library_profiles.rs"]
 mod library_profiles;
+#[path = "pen_library.rs"]
+mod pen_library;
 use crate::resources::{Catalog, ResourceCommand as R, StoredCatalog};
 use cam_core::{
     project::v5::resources::{self as core, AssignmentRole as Role},
@@ -67,6 +69,9 @@ fn field_label(label: &str) -> &str {
         "spindle RPM" => "Spindle (RPM)",
         "cutting feed" => "Cut feed (mm/min)",
         "plunge feed" => "Plunge (mm/min)",
+        "drawing feed" => "Draw XY (mm/min)",
+        "lowering feed" => "Lower Z (mm/min)",
+        "compression" => "Compression (mm)",
         "stepdown" => "Stepdown (mm)",
         "stepover" => "Stepover (mm)",
         "New machine ID" => "Machine name / ID",
@@ -132,6 +137,25 @@ fn select<T: PartialEq + Clone>(
     });
     before != *value
 }
+fn grbl_tool_change(ui: &mut egui::Ui, mode: &mut cam_core::post::machine::GrblToolChange) -> bool {
+    use cam_core::post::machine::GrblToolChange;
+    let changed = select(
+        ui,
+        "Tool changes",
+        mode,
+        &[
+            ("Separate files (ZIP)", GrblToolChange::SeparateFiles),
+            ("FluidNC M6 (one .nc)", GrblToolChange::FluidNcM6),
+        ],
+    );
+    if mode.separate_files() {
+        ui.small("Fit the named tool and touch off Z before each file.");
+    } else {
+        ui.small("Use one FluidNC spindle with a parking-only m6_macro. The program pauses with M0. Each tool must preserve work Z.");
+    }
+    changed
+}
+
 fn number(
     ui: &mut egui::Ui,
     label: &str,
@@ -182,8 +206,15 @@ fn tool_form(
     prefix: &str,
 ) {
     e.dirty |= text(ui, &format!("{prefix} tool name"), &mut tool.name);
+    if matches!(tool.geometry, LibraryGeometry::Pen) {
+        ui.small(
+            "Include the ink color and tip size in the name. FluidNC displays it at tool changes.",
+        );
+        return;
+    }
     let key = tool.id.clone();
     ui.columns(2, |cols| match &mut tool.geometry {
+        LibraryGeometry::Pen => unreachable!(),
         LibraryGeometry::Endmill(g) => {
             required(
                 &mut cols[0],
@@ -546,28 +577,33 @@ impl App {
             return;
         };
         let mut tool = self.resources.draft.library.tools[index].clone();
-        section(
-            ui,
-            (tool.id.clone(), "geometry"),
-            "Geometry & capabilities",
-            true,
-            |ui| {
-                if ui.available_width() >= 680. {
-                    ui.horizontal_top(|ui| {
-                        crate::tool_diagram::show(ui, &tool);
-                        ui.vertical(|ui| {
-                            ui.set_width(ui.available_width());
-                            tool_form(ui, &mut tool, &mut self.resources, "Library");
+        let pen = matches!(tool.geometry, LibraryGeometry::Pen);
+        if pen {
+            ui.strong("Pen · Centerline Plot");
+            tool_form(ui, &mut tool, &mut self.resources, "Library");
+        } else {
+            section(
+                ui,
+                (tool.id.clone(), "geometry"),
+                "Geometry & capabilities",
+                true,
+                |ui| {
+                    if ui.available_width() >= 680. {
+                        ui.horizontal_top(|ui| {
+                            crate::tool_diagram::show(ui, &tool);
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width());
+                                tool_form(ui, &mut tool, &mut self.resources, "Library");
+                            });
                         });
-                    });
-                } else {
-                    tool_form(ui, &mut tool, &mut self.resources, "Library");
-                    egui::CollapsingHeader::new("Geometry diagram")
-                        .show(ui, |ui| crate::tool_diagram::show(ui, &tool));
-                }
-            },
-        );
-        self.resources.draft.library.tools[index] = tool.clone();
+                    } else {
+                        tool_form(ui, &mut tool, &mut self.resources, "Library");
+                        egui::CollapsingHeader::new("Geometry diagram")
+                            .show(ui, |ui| crate::tool_diagram::show(ui, &tool));
+                    }
+                },
+            );
+        }
         let reviewed = self
             .resources
             .base
@@ -577,7 +613,11 @@ impl App {
         section(
             ui,
             (tool.id.clone(), "profiles"),
-            "Cutting profiles",
+            if pen {
+                "Pen profiles"
+            } else {
+                "Cutting profiles"
+            },
             true,
             |ui| {
                 self.library_profiles(ui, &mut tool);
@@ -1154,7 +1194,7 @@ impl App {
                         ("Flood", cam_core::post::Coolant::Flood),
                     ],
                 );
-                ui.label("Fit the named tool and touch off Z before each file.");
+                self.resources.dirty |= grbl_tool_change(ui, &mut p.grbl_tool_change);
             }
         }
         for error in crate::resources::profile_problems(&machine) {
@@ -1200,6 +1240,7 @@ impl App {
                 &mut machine.coolant,
                 &[("Off", Some(Coolant::Off)), ("Flood", Some(Coolant::Flood))],
             );
+            grbl_tool_change(ui, &mut machine.grbl_tool_change);
         } else if !output {
             select(
                 ui,

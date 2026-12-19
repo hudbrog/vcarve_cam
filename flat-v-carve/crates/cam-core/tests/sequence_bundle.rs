@@ -76,6 +76,67 @@ fn grbl_preserves_a_b_a_tool_order_and_work_zero() {
     assert_eq!(one.report.machine_offset_mm, [20., 15., -8.]);
 }
 
+#[test]
+fn fluidnc_single_program_reuses_numbers_and_preserves_shifted_work_zero() {
+    use cam_core::post::{
+        grbl,
+        machine::{GrblProfile, GrblToolChange},
+    };
+    let plan = TrustedPlan::from_generated(mixed_plan());
+    let mut profile: GrblProfile =
+        serde_json::from_str(include_str!("../../../fixtures/gui2/grbl-machine.json")).unwrap();
+    profile.work_offset = "G57".into();
+    let split = grbl::export_bundle(&plan, &profile, OutputLayout::SequentialFiles).unwrap();
+    profile.grbl_tool_change = GrblToolChange::FluidNcM6;
+    let separate = grbl::export_bundle(&plan, &profile, OutputLayout::SequentialFiles).unwrap();
+    assert_eq!(split.files, separate.files);
+    let bundle = grbl::export_bundle(&plan, &profile, OutputLayout::OneProgram).unwrap();
+    assert_eq!(bundle.files.len(), 1);
+    assert_eq!(bundle.manifest.files.len(), 1);
+    assert_eq!(bundle.files[0].filename, "sequence.nc");
+    assert_ne!(
+        bundle.manifest.profile_fingerprint,
+        split.manifest.profile_fingerprint
+    );
+    let tools = &bundle
+        .manifest
+        .manual_setup
+        .as_ref()
+        .unwrap()
+        .fluidnc_tool_runs;
+    assert_eq!(
+        tools
+            .iter()
+            .map(|r| (r.tool_number, r.tool_id.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "endmill"), (2, "vbit"), (1, "endmill")]
+    );
+    let code = &bundle.files[0].gcode;
+    assert!(
+        code.starts_with("M5\nM9\nG21 G17 G90 G94\nG57\nM61 Q1\n(MSG,T1 - 4mm endmill)\nG0 Z13\n")
+    );
+    assert_eq!(
+        code.lines()
+            .filter(|l| l.ends_with(" M6"))
+            .collect::<Vec<_>>(),
+        ["T2 M6", "T1 M6"]
+    );
+    assert_eq!(code.lines().filter(|l| *l == "M0").count(), 2);
+    assert_eq!(code.matches("G0 Z13\nM5\nM9\nT").count(), 2);
+    assert_eq!(code.matches("\nG57\nG0 X").count(), 2);
+    assert_eq!(code.matches("M2\n").count(), 1);
+    assert!(code.ends_with("G0 Z13\nM5\nM9\nM2\n"));
+    let mut single = mixed_job();
+    single.operations.truncate(1);
+    let face = TrustedPlan::from_generated(
+        OperationPlan::plan_job(&single, &PlanLimits::default()).unwrap(),
+    );
+    let one = grbl::export_bundle(&face, &profile, OutputLayout::OneProgram).unwrap();
+    assert!(!one.files[0].gcode.contains(" M6\n"));
+    assert!(one.files[0].gcode.contains("(MSG,T1 - 4mm endmill)"));
+    assert!(!one.files[0].gcode.contains("M0"));
+}
+
 const LEGACY_PROFILE: &str = include_str!("../../../../real_data/machine-profile.json");
 /// Pocket 5..35 x 5..25 on a 40x30 page at scale 1: one filled component
 /// whose outer contour (`pocket-0-outer`) is the profile target.

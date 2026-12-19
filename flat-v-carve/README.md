@@ -285,7 +285,7 @@ be re-read byte-identically while its bundle is retained.
 
 ## Grbl 1.1 export
 
-Use the Grbl machine profile for checked three-axis milling files and manual tool changes. The GUI saves the ordered files with their manifest in a ZIP. CLI examples and setup instructions are in the [Grbl guide](../docs/flat-v-carve/grbl.md).
+Use the Grbl machine profile for checked three-axis milling files and manual tool changes. The GUI saves ordered files and their manifest in a ZIP by default. **FluidNC M6** saves a single `.nc` with parking and manual stops for tools of equal effective length. See the [Grbl guide](../docs/flat-v-carve/grbl.md) for spindle configuration and CLI examples.
 
 ## M6 LinuxCNC export
 

@@ -78,6 +78,8 @@ pub enum LibraryGeometry {
     Endmill(EndmillSpec),
     Vbit(VBitSpec),
     DragKnife(DragKnifeSpec),
+    /// A passive plotting pen is identified by its library ID and name.
+    Pen,
     Drill(DrillSpec),
 }
 impl From<ToolGeometry> for LibraryGeometry {
@@ -187,6 +189,44 @@ impl KnifeCuttingPreset {
     }
 }
 
+/// A manual plot profile. The drawing surface and holder determine the
+/// calibration, so a single physical pen may have several named profiles.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PenPreset {
+    pub id: String,
+    pub name: String,
+    pub draw_feed_mm_min: Option<f64>,
+    pub lower_feed_mm_min: Option<f64>,
+    #[serde(default)]
+    pub compression_mm: f64,
+}
+
+impl PenPreset {
+    fn validate(&self) -> Result<()> {
+        id(&self.id)?;
+        label(&self.name)?;
+        for (value, field) in [
+            (self.draw_feed_mm_min, "draw_feed_mm_min"),
+            (self.lower_feed_mm_min, "lower_feed_mm_min"),
+        ] {
+            if value.is_some_and(|v| !v.is_finite() || v <= 0.) {
+                return Err(error(
+                    "JOB_PARAMETER",
+                    format!("pen preset {field} must be finite and positive"),
+                ));
+            }
+        }
+        if !self.compression_mm.is_finite() || self.compression_mm < 0. {
+            return Err(error(
+                "JOB_PARAMETER",
+                "pen preset compression_mm must be finite and nonnegative",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LibraryTool {
@@ -209,6 +249,9 @@ pub struct LibraryTool {
     /// the default keeps libraries saved before this field loadable.
     #[serde(default)]
     pub knife_cutting_presets: Vec<KnifeCuttingPreset>,
+    /// The first profile is the pen's default. Preserve older libraries verbatim.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pen_presets: Vec<PenPreset>,
 }
 fn empty_settings(id: String) -> ToolSettings {
     ToolSettings {
@@ -245,6 +288,7 @@ impl LibraryTool {
             ramp_capable: settings.ramp_capable,
             plunge_capable: settings.plunge_capable,
             cutting_presets: vec![],
+            pen_presets: vec![],
             knife_cutting_presets: vec![],
         };
         tool.validate()?;
@@ -254,13 +298,19 @@ impl LibraryTool {
         let geometry = match &self.geometry {
             LibraryGeometry::Endmill(spec) => ToolGeometry::Endmill(spec.clone()),
             LibraryGeometry::Vbit(spec) => ToolGeometry::Vbit(spec.clone()),
-            // A knife or drill tool has no legacy representation and never
+            // A knife, pen or drill tool has no legacy representation and never
             // enters an engine input slot; the dedicated apply paths and the
             // collection resource commands reject it before this runs.
             LibraryGeometry::DragKnife(_) => {
                 return Err(error(
                     "LIBRARY_TOOL_KIND",
                     "knife tools cannot be applied to a V-carve engine input",
+                ));
+            }
+            LibraryGeometry::Pen => {
+                return Err(error(
+                    "LIBRARY_TOOL_KIND",
+                    "pens cannot be applied to a V-carve engine input",
                 ));
             }
             LibraryGeometry::Drill(_) => {
@@ -282,6 +332,12 @@ impl LibraryTool {
     pub fn validate(&self) -> Result<()> {
         id(&self.id)?;
         label(&self.name)?;
+        if !matches!(self.geometry, LibraryGeometry::Pen) && !self.pen_presets.is_empty() {
+            return Err(error(
+                "LIBRARY_TOOL_KIND",
+                "only pens can have pen profiles",
+            ));
+        }
         let is_knife = matches!(self.geometry, LibraryGeometry::DragKnife(_));
         if is_knife {
             if let LibraryGeometry::DragKnife(spec) = &self.geometry {
@@ -299,6 +355,18 @@ impl LibraryTool {
                 return Err(error(
                     "LIBRARY_TOOL_KIND",
                     "knife tools carry knife cutting presets, not milling presets",
+                ));
+            }
+        } else if matches!(self.geometry, LibraryGeometry::Pen) {
+            if self.spindle_direction.is_some()
+                || self.plunge_capable.is_some()
+                || self.ramp_capable.is_some()
+                || !self.cutting_presets.is_empty()
+                || !self.knife_cutting_presets.is_empty()
+            {
+                return Err(error(
+                    "LIBRARY_TOOL_KIND",
+                    "pens cannot have spindle settings, milling capabilities or cutting presets",
                 ));
             }
         } else if let LibraryGeometry::Drill(spec) = &self.geometry {
@@ -321,9 +389,9 @@ impl LibraryTool {
                 ));
             }
         }
-        // Exactly one of the two preset lists can be nonempty (enforced
-        // above), so iterating both validates exactly the active kind.
-        if self.cutting_presets.len() + self.knife_cutting_presets.len() > MAX_PRESETS_PER_TOOL {
+        if self.cutting_presets.len() + self.knife_cutting_presets.len() + self.pen_presets.len()
+            > MAX_PRESETS_PER_TOOL
+        {
             return Err(error(
                 "LIBRARY_RESOURCE_LIMIT",
                 "too many cutting presets for one tool",
@@ -345,6 +413,15 @@ impl LibraryTool {
                 return Err(error(
                     "LIBRARY_DUPLICATE_ID",
                     "knife preset IDs must be unique within each tool",
+                ));
+            }
+        }
+        for preset in &self.pen_presets {
+            preset.validate()?;
+            if !ids.insert(preset.id.as_str()) {
+                return Err(error(
+                    "LIBRARY_DUPLICATE_ID",
+                    "pen preset IDs must be unique within each tool",
                 ));
             }
         }
@@ -374,6 +451,26 @@ impl LibraryTool {
                     format!("knife preset {preset_id:?} not found in tool {:?}", self.id),
                 )
             })
+    }
+    pub fn pen_preset(&self, preset_id: &str) -> Result<&PenPreset> {
+        self.pen_presets
+            .iter()
+            .find(|p| p.id == preset_id)
+            .ok_or_else(|| {
+                error(
+                    "LIBRARY_NOT_FOUND",
+                    format!("pen preset {preset_id:?} not found in tool {:?}", self.id),
+                )
+            })
+    }
+
+    /// Profile IDs and display names, in library order, for any tool kind.
+    pub fn profiles(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.cutting_presets
+            .iter()
+            .map(|p| (&p.id, &p.name))
+            .chain(self.knife_cutting_presets.iter().map(|p| (&p.id, &p.name)))
+            .chain(self.pen_presets.iter().map(|p| (&p.id, &p.name)))
     }
 }
 
@@ -445,6 +542,24 @@ pub enum LibraryChange {
         preset_id: String,
     },
     DuplicateKnifePreset {
+        tool_id: String,
+        preset_id: String,
+        new_id: String,
+        name: String,
+    },
+    AddPenPreset {
+        tool_id: String,
+        preset: PenPreset,
+    },
+    ReplacePenPreset {
+        tool_id: String,
+        preset: PenPreset,
+    },
+    RemovePenPreset {
+        tool_id: String,
+        preset_id: String,
+    },
+    DuplicatePenPreset {
         tool_id: String,
         preset_id: String,
         new_id: String,
@@ -642,6 +757,44 @@ impl ToolLibrary {
                     }
                     _ => unreachable!(),
                 }
+            }
+            LibraryChange::AddPenPreset { tool_id, preset } => {
+                let index = next.tool_index(&tool_id)?;
+                next.tools[index].pen_presets.push(preset);
+            }
+            LibraryChange::ReplacePenPreset { tool_id, preset } => {
+                let index = next.tool_index(&tool_id)?;
+                let tool = &mut next.tools[index];
+                let slot = tool
+                    .pen_presets
+                    .iter_mut()
+                    .find(|p| p.id == preset.id)
+                    .ok_or_else(|| {
+                        error(
+                            "LIBRARY_NOT_FOUND",
+                            format!("pen preset {:?} not found in tool {tool_id:?}", preset.id),
+                        )
+                    })?;
+                *slot = preset;
+            }
+            LibraryChange::RemovePenPreset { tool_id, preset_id } => {
+                let index = next.tool_index(&tool_id)?;
+                let tool = &mut next.tools[index];
+                tool.pen_preset(&preset_id)?;
+                tool.pen_presets.retain(|p| p.id != preset_id);
+            }
+            LibraryChange::DuplicatePenPreset {
+                tool_id,
+                preset_id,
+                new_id,
+                name,
+            } => {
+                let index = next.tool_index(&tool_id)?;
+                let tool = &mut next.tools[index];
+                let mut preset = tool.pen_preset(&preset_id)?.clone();
+                preset.id = new_id;
+                preset.name = name;
+                tool.pen_presets.push(preset);
             }
         }
         // validate() enforces the browser-exact upper bound before any save.

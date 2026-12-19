@@ -77,6 +77,7 @@ pub fn show(ui: &mut egui::Ui, tool: &LibraryTool) {
             g.diameter_mm / (2. * (g.tip_angle_deg.to_radians() / 2.).tan()),
         ),
         LibraryGeometry::DragKnife(_) => unreachable!(),
+        LibraryGeometry::Pen => return,
     };
     if !diameter.is_finite()
         || !cutting.is_finite()

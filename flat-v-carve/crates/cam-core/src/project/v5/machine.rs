@@ -70,6 +70,7 @@ pub fn apply_machine_configuration(
     let mut candidate = job.clone();
     candidate.machine_configuration = Some(AppliedMachineConfiguration {
         controller: Controller::Linuxcnc,
+        grbl_tool_change: Default::default(),
         counterclockwise_spindle: false,
         origin: ConfigurationOrigin {
             configuration_id: profile.id.clone(),
@@ -115,6 +116,7 @@ pub fn apply_profile(
     let mut candidate = job.clone();
     candidate.machine_configuration = Some(AppliedMachineConfiguration {
         controller: Controller::Grbl11,
+        grbl_tool_change: p.grbl_tool_change,
         counterclockwise_spindle: p.counterclockwise_spindle,
         origin: ConfigurationOrigin {
             configuration_id: p.id.clone(),
@@ -159,11 +161,12 @@ pub fn resolve_profile(job: &CamJobV5, scope: &ReadinessScope) -> Result<Machine
         || c.program_start_position_mm.is_some()
     {
         return Err(machine_error(
-            "Grbl manual tool setup cannot use LinuxCNC mappings, compensation, path control, M6 or a fixed program start",
+            "Grbl cannot use LinuxCNC mappings, compensation, path control, M6 contracts or a fixed program start",
         ));
     }
     let p = GrblProfile {
         controller: c.controller,
+        grbl_tool_change: c.grbl_tool_change,
         counterclockwise_spindle: c.counterclockwise_spindle,
         schema_version: SEQUENCE_PROFILE_SCHEMA_VERSION,
         id: c.origin.configuration_id.clone(),

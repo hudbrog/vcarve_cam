@@ -12,7 +12,7 @@
 //! for revalidation.
 use super::{
     CamJobV5, CuttingBaseline, JobToolV5, KnifeAssignmentV5, LibraryOrigin, MillingAssignmentV5,
-    OperationSettingsV5,
+    OperationSettingsV5, PlotSettingsV5,
 };
 use crate::{
     geometry::{Diagnostic, Result},
@@ -59,6 +59,7 @@ impl AssignmentRole {
 enum AssignmentRef<'a> {
     Milling(&'a mut MillingAssignmentV5),
     Knife(&'a mut KnifeAssignmentV5),
+    Pen(&'a mut PlotSettingsV5),
 }
 
 fn assignment_mut<'a>(
@@ -94,9 +95,10 @@ fn assignment_mut<'a>(
             AssignmentRole::Knife => AssignmentRef::Knife(&mut settings.assignment),
             _ => return Err(mismatch("drag_knife")),
         },
-        OperationSettingsV5::CenterlinePlot(_) => {
-            return Err(resource_error("Pen feeds are set on the plot operation"));
-        }
+        OperationSettingsV5::CenterlinePlot(settings) => match role {
+            AssignmentRole::Pen => AssignmentRef::Pen(settings),
+            _ => return Err(mismatch("centerline_plot")),
+        },
         OperationSettingsV5::Drill(settings) => match role {
             AssignmentRole::Drill => AssignmentRef::Milling(&mut settings.assignment),
             _ => return Err(mismatch("drill")),
@@ -184,6 +186,21 @@ fn knife_status(assignment: &KnifeAssignmentV5) -> ProfileStatus {
     }
 }
 
+fn pen_baseline(s: &PlotSettingsV5) -> CuttingBaseline {
+    CuttingBaseline::Pen {
+        draw_feed_mm_min: s.draw_feed_mm_min,
+        lower_feed_mm_min: s.lower_feed_mm_min,
+        compression_mm: s.compression_mm,
+    }
+}
+
+fn clear_pen(s: &mut PlotSettingsV5) {
+    s.draw_feed_mm_min = None;
+    s.lower_feed_mm_min = None;
+    s.compression_mm = 0.;
+    s.applied_profile = None;
+}
+
 /// Copy a preset's complete applicable field set into a milling assignment,
 /// including unset values: a partial preset copies its nulls as well, and
 /// spindle direction (not a preset field) is never touched.
@@ -258,6 +275,20 @@ pub fn apply_cutting_profile(
         operation_id,
         role,
     )? {
+        AssignmentRef::Pen(s) => {
+            let preset = tool.pen_preset(preset_id)?;
+            s.draw_feed_mm_min = preset.draw_feed_mm_min;
+            s.lower_feed_mm_min = preset.lower_feed_mm_min;
+            s.compression_mm = preset.compression_mm;
+            s.applied_profile = Some(super::AppliedProfile {
+                library_id: library_id.into(),
+                library_tool_id: library_tool_id.into(),
+                preset_id: preset.id.clone(),
+                revision_at_application: library.revision,
+                name_at_application: preset.name.clone(),
+                baseline: pen_baseline(s),
+            });
+        }
         AssignmentRef::Milling(assignment) => {
             let preset = tool.preset(preset_id)?;
             milled_stepover = Some(preset.stepover_mm);
@@ -322,6 +353,26 @@ pub fn reset_assignment(
         operation_id,
         role,
     )? {
+        AssignmentRef::Pen(s) => {
+            let applied = s.applied_profile.as_ref().ok_or_else(|| {
+                resource_error(format!(
+                    "operation '{operation_id}' (pen) has no applied profile to reset"
+                ))
+            })?;
+            let CuttingBaseline::Pen {
+                draw_feed_mm_min,
+                lower_feed_mm_min,
+                compression_mm,
+            } = &applied.baseline
+            else {
+                return Err(resource_error(
+                    "the stored baseline does not match the assignment kind",
+                ));
+            };
+            s.draw_feed_mm_min = *draw_feed_mm_min;
+            s.lower_feed_mm_min = *lower_feed_mm_min;
+            s.compression_mm = *compression_mm;
+        }
         AssignmentRef::Milling(assignment) => {
             let applied = assignment.applied_profile.as_ref().ok_or_else(|| {
                 resource_error(format!(
@@ -395,89 +446,39 @@ pub fn reapply_profile(
     library_id: &str,
 ) -> Result<super::commands::CommandOutcome> {
     let index = operation_index(job, operation_id)?;
-    let mut candidate = job.clone();
-    let mut milled_stepover: Option<Option<f64>> = None;
-    let (library_tool_id, preset_id) = {
-        let settings = &candidate.operations[index].settings;
-        match assignment_ref_of(settings, role)? {
-            AssignmentRead::Pen(_) => None,
-            AssignmentRead::Milling(assignment) => assignment
-                .applied_profile
-                .as_ref()
-                .map(|p| (p.library_tool_id.clone(), p.preset_id.clone())),
-            AssignmentRead::Knife(assignment) => assignment
-                .applied_profile
-                .as_ref()
-                .map(|p| (p.library_tool_id.clone(), p.preset_id.clone())),
-        }
+    let applied = match assignment_ref_of(&job.operations[index].settings, role)? {
+        AssignmentRead::Pen(s) => &s.applied_profile,
+        AssignmentRead::Milling(a) => &a.applied_profile,
+        AssignmentRead::Knife(a) => &a.applied_profile,
     }
+    .as_ref()
     .ok_or_else(|| {
         resource_error(format!(
             "operation '{operation_id}' ({}) has no applied profile to reapply",
             role.name()
         ))
     })?;
-    let tool = library.tool(&library_tool_id).map_err(|e| {
-        resource_error(format!(
-            "reapply needs library tool '{library_tool_id}': {}",
-            e.message
-        ))
-    })?;
-    match assignment_mut(
-        &mut candidate.operations[index].settings,
+    if role == AssignmentRole::Pen && applied.library_id != library_id {
+        return Err(resource_error(format!(
+            "reapply needs library '{}'",
+            applied.library_id
+        )));
+    }
+    apply_cutting_profile(
+        job,
         operation_id,
         role,
-    )? {
-        AssignmentRef::Milling(assignment) => {
-            let preset = tool.preset(&preset_id).map_err(|e| {
-                resource_error(format!("reapply needs the library record: {}", e.message))
-            })?;
-            milled_stepover = Some(preset.stepover_mm);
-            copy_milling_preset(assignment, preset);
-            assignment.applied_profile = Some(super::AppliedProfile {
-                library_id: library_id.to_string(),
-                library_tool_id,
-                preset_id,
-                revision_at_application: library.revision,
-                name_at_application: preset.name.clone(),
-                baseline: CuttingBaseline::Milling {
-                    spindle_rpm: preset.spindle_rpm,
-                    cutting_feed_mm_min: preset.cutting_feed_mm_min,
-                    plunge_feed_mm_min: preset.plunge_feed_mm_min,
-                    max_stepdown_mm: preset.max_stepdown_mm,
-                    stepover_mm: preset.stepover_mm,
-                },
-            });
-        }
-        AssignmentRef::Knife(assignment) => {
-            let preset = tool.knife_preset(&preset_id).map_err(|e| {
-                resource_error(format!("reapply needs the library record: {}", e.message))
-            })?;
-            copy_knife_preset(assignment, preset);
-            assignment.applied_profile = Some(super::AppliedProfile {
-                library_id: library_id.to_string(),
-                library_tool_id,
-                preset_id,
-                revision_at_application: library.revision,
-                name_at_application: preset.name.clone(),
-                baseline: CuttingBaseline::Knife {
-                    cutting_feed_mm_min: preset.cutting_feed_mm_min,
-                    plunge_feed_mm_min: preset.plunge_feed_mm_min,
-                    swivel_feed_mm_min: preset.swivel_feed_mm_min,
-                    max_stepdown_mm: preset.max_stepdown_mm,
-                },
-            });
-        }
-    }
-    if let Some(stepover) = milled_stepover {
-        sync_face_stepover(&mut candidate.operations[index].settings, stepover);
-    }
-    super::commands::CommandOutcome::commit(
-        candidate,
-        vec![super::commands::AffectedEntity::Operation(
-            operation_id.into(),
-        )],
+        library,
+        library_id,
+        &applied.library_tool_id,
+        &applied.preset_id,
     )
+    .map_err(|e| {
+        resource_error(format!(
+            "reapply needs library tool '{}': {}",
+            applied.library_tool_id, e.message
+        ))
+    })
 }
 
 enum AssignmentRead<'a> {
@@ -562,14 +563,14 @@ fn job_geometry(geometry: &LibraryGeometry) -> crate::project::ToolGeometry {
         }
         LibraryGeometry::Vbit(spec) => crate::project::ToolGeometry::Vbit(spec.clone()),
         LibraryGeometry::DragKnife(spec) => crate::project::ToolGeometry::DragKnife(spec.clone()),
+        LibraryGeometry::Pen => crate::project::ToolGeometry::Pen,
         LibraryGeometry::Drill(spec) => crate::project::ToolGeometry::Drill(spec.clone()),
     }
 }
 
 fn library_capabilities(tool: &crate::tool_library::LibraryTool) -> ToolCapabilities {
     match &tool.geometry {
-        // A knife never carries milling entry capabilities (plan section 5.3).
-        LibraryGeometry::DragKnife(_) => ToolCapabilities::default(),
+        LibraryGeometry::DragKnife(_) | LibraryGeometry::Pen => ToolCapabilities::default(),
         LibraryGeometry::Endmill(spec) => ToolCapabilities {
             plunge_capable: tool.plunge_capable.or(Some(spec.plunge_capable)),
             ramp_capable: tool.ramp_capable,
@@ -594,7 +595,8 @@ fn library_capabilities(tool: &crate::tool_library::LibraryTool) -> ToolCapabili
 /// fields and its previous baseline; unchanged geometry with the same origin
 /// reuses its snapshot and keeps values. Changed library geometry creates a
 /// new snapshot; editing shared job geometry is a separate explicit action.
-/// Other assignments using the shared snapshot are not rewritten.
+/// Pens take their default plot profile if available. Other assignments
+/// using the shared snapshot are not rewritten.
 pub fn apply_tool_to_assignment(
     job: &CamJobV5,
     operation_id: &str,
@@ -603,9 +605,47 @@ pub fn apply_tool_to_assignment(
     library_id: &str,
     library_tool_id: &str,
 ) -> Result<super::commands::CommandOutcome> {
+    if role == AssignmentRole::Pen {
+        return apply_library_pen(
+            job,
+            operation_id,
+            library,
+            library_id,
+            library_tool_id,
+            None,
+        );
+    }
     let added = add_library_tool(job, library, library_id, library_tool_id)?;
     let tool_id = added.1;
     use_job_tool(&added.0.job, operation_id, role, &tool_id)
+}
+
+/// Bind the pen and copy its selected profile (the first by default) in one edit.
+pub fn apply_library_pen(
+    job: &CamJobV5,
+    operation_id: &str,
+    library: &ToolLibrary,
+    library_id: &str,
+    library_tool_id: &str,
+    profile: Option<&str>,
+) -> Result<super::commands::CommandOutcome> {
+    let (added, id) = add_library_tool(job, library, library_id, library_tool_id)?;
+    let selected = use_job_tool(&added.job, operation_id, AssignmentRole::Pen, &id)?;
+    let tool = library.tool(library_tool_id)?;
+    let Some(profile) = profile.or_else(|| tool.pen_presets.first().map(|p| p.id.as_str())) else {
+        return Ok(selected);
+    };
+    let mut applied = apply_cutting_profile(
+        &selected.job,
+        operation_id,
+        AssignmentRole::Pen,
+        library,
+        library_id,
+        library_tool_id,
+        profile,
+    )?;
+    applied.affected = selected.affected;
+    Ok(applied)
 }
 
 /// Copy one library tool's spindle rotation onto exactly one assignment,
@@ -628,6 +668,9 @@ pub fn set_assignment_spindle_direction(
         role,
     )? {
         AssignmentRef::Milling(assignment) => assignment.spindle_direction = direction,
+        AssignmentRef::Pen(_) => {
+            return Err(resource_error("a plotting pen has no spindle to set"));
+        }
         AssignmentRef::Knife(_) => {
             return Err(resource_error(format!(
                 "operation '{operation_id}' is a drag_knife operation and has no spindle to set"
@@ -665,6 +708,7 @@ pub fn clear_assignment_values(
             milled_clear = true;
         }
         AssignmentRef::Knife(assignment) => clear_knife(assignment),
+        AssignmentRef::Pen(s) => clear_pen(s),
     }
     if milled_clear {
         sync_face_stepover(&mut candidate.operations[index].settings, None);
@@ -695,6 +739,9 @@ pub fn add_library_tool(
             .as_ref()
             .is_some_and(|o| o.library_id == library_id && o.tool_id == library_tool_id)
             && t.geometry == geometry
+            // A renamed pen can represent a different ink. Keep previous
+            // assignments intact when the operator selects the new name.
+            && (!matches!(tool.geometry, LibraryGeometry::Pen) || t.name == tool.name)
             && t.capabilities == capabilities
             && t.assembly == tool.assembly
     }) {
@@ -782,31 +829,18 @@ pub fn use_job_tool(
         )));
     }
     let mut candidate = job.clone();
-    if role == AssignmentRole::Pen {
-        let OperationSettingsV5::CenterlinePlot(s) = &mut candidate.operations[index].settings
-        else {
-            return Err(resource_error("Expected a Centerline Plot operation"));
-        };
-        if s.tool_id != tool.id {
-            s.tool_id = tool.id.clone();
-            s.draw_feed_mm_min = None;
-            s.lower_feed_mm_min = None;
-            s.compression_mm = 0.;
-        }
-        return super::commands::CommandOutcome::commit(
-            candidate,
-            vec![
-                super::commands::AffectedEntity::Operation(operation_id.into()),
-                super::commands::AffectedEntity::JobTool(tool_id.into()),
-            ],
-        );
-    }
     let mut milled_switch = false;
     match assignment_mut(
         &mut candidate.operations[index].settings,
         operation_id,
         role,
     )? {
+        AssignmentRef::Pen(s) => {
+            if s.tool_id != tool.id {
+                clear_pen(s);
+                s.tool_id = tool.id.clone();
+            }
+        }
         AssignmentRef::Milling(assignment) => {
             if assignment.tool_id != tool.id {
                 clear_milling(assignment);
@@ -882,7 +916,16 @@ pub fn assignment_statuses(job: &CamJobV5) -> Vec<AssignmentStatus> {
             let operation = job.operations.iter().find(|op| op.id == operation_id)?;
             let read = assignment_ref_of(&operation.settings, role).ok()?;
             let (tool_id, status, applied) = match read {
-                AssignmentRead::Pen(s) => (s.tool_id.clone(), ProfileStatus::Custom, None),
+                AssignmentRead::Pen(s) => {
+                    let status = match &s.applied_profile {
+                        None => ProfileStatus::Custom,
+                        Some(applied) if applied.baseline == pen_baseline(s) => {
+                            ProfileStatus::Applied
+                        }
+                        Some(_) => ProfileStatus::Modified,
+                    };
+                    (s.tool_id.clone(), status, s.applied_profile.clone())
+                }
                 AssignmentRead::Milling(assignment) => (
                     assignment.tool_id.clone(),
                     milling_status(assignment),

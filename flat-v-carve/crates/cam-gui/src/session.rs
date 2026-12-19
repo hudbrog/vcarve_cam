@@ -1135,11 +1135,9 @@ pub fn execute(service: &mut Retained, command: Command) -> Result<(SceneMeta, V
         Command::Prepare { job, handle } => {
             let job = open(&job)?;
             use cam_core::post::{machine::Controller, sequence::OutputLayout};
-            let layout = if job
-                .machine_configuration
-                .as_ref()
-                .is_some_and(|m| m.controller == Controller::Grbl11)
-            {
+            let layout = if job.machine_configuration.as_ref().is_some_and(|m| {
+                m.controller == Controller::Grbl11 && m.grbl_tool_change.separate_files()
+            }) {
                 OutputLayout::SequentialFiles
             } else {
                 OutputLayout::OneProgram

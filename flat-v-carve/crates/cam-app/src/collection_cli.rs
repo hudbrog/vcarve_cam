@@ -15,7 +15,7 @@ use std::{
 
 type AppResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-pub const HELP: &str = "Collection (schema-5) operations\n\nUsage:\n  cam collection open <job.json> --output <schema5-job.json>\n      Read a schema-5 job; an older document is refused by name, never converted (plan §0).\n  cam collection inspect <job.json> --output <inspection.json>\n      Read-only inspection: artwork tree, used-by index, assignments, machine readout.\n  cam collection plan <job.json> --output <summary.json> [--through <operation-id>]\n      Plan all enabled collection operations, or the enabled prefix ending at --through.\n  cam collection apply-profile <job.json> --library <library.json> --library-id <id> --operation <operation-id> --role <endmill|vbit|milling|knife> --tool <library-tool-id> --preset <preset-id> --output <schema5-job.json>\n      Copy one named cutting profile into exactly one assignment; unset preset fields copy as unset.\n  cam collection reset <job.json> --operation <operation-id> --role <role> --output <schema5-job.json>\n      Restore one assignment's copied baseline without any library file.\n  cam collection reapply <job.json> --library <library.json> --library-id <id> --operation <operation-id> --role <role> --output <schema5-job.json>\n      Reapply the stored provenance from the supplied current library revision.\n  cam collection apply-tool <job.json> --library <library.json> --library-id <id> --operation <operation-id> --role <role> --tool <library-tool-id> --output <schema5-job.json>\n      Bind a library tool's geometry to one assignment with copied provenance.\n  cam collection apply-machine <job.json> --profile <profile.json> --name <configuration-name> --output <schema5-job.json>\n      Copy a reusable configuration into the job's one applied machine snapshot.\n  cam collection set-mapping <job.json> --tool <job-tool-id> [--number <T>] [--length <H>] --output <schema5-job.json>\n      Set one job tool's mapping exactly; giving neither number removes the row.\n  cam collection resolve-profile <job.json> --output <profile.json> [--through <operation-id>]\n      Resolve the applied snapshot into the validated schema-2 profile for a scope.\n  cam collection knife-evidence <job.json> --output <new-directory> [--samples <n>] [--through <operation-id>]\n      Export through the applied machine configuration and publish the bounded independent knife-trace report.\n  cam collection export <job.json> --output <new-directory> [--through <operation-id>] [--layout one|sequential]\n      Retained export: plan once, prepare the ordered output and write every checked file with its manifest and report (default layout: sequential files; --layout one writes the single sequence.ngc or sequence.nc for Grbl. Multi-tool Grbl jobs require sequential files).\n";
+pub const HELP: &str = "Collection (schema-5) operations\n\nUsage:\n  cam collection open <job.json> --output <schema5-job.json>\n      Read a schema-5 job; an older document is refused by name, never converted (plan §0).\n  cam collection inspect <job.json> --output <inspection.json>\n      Read-only inspection: artwork tree, used-by index, assignments, machine readout.\n  cam collection plan <job.json> --output <summary.json> [--through <operation-id>]\n      Plan all enabled collection operations, or the enabled prefix ending at --through.\n  cam collection apply-profile <job.json> --library <library.json> --library-id <id> --operation <operation-id> --role <endmill|vbit|milling|knife|pen> --tool <library-tool-id> --preset <preset-id> --output <schema5-job.json>\n      Copy one named cutting profile into exactly one assignment; unset preset fields copy as unset.\n  cam collection reset <job.json> --operation <operation-id> --role <role> --output <schema5-job.json>\n      Restore one assignment's copied baseline without any library file.\n  cam collection reapply <job.json> --library <library.json> --library-id <id> --operation <operation-id> --role <role> --output <schema5-job.json>\n      Reapply the stored provenance from the supplied current library revision.\n  cam collection apply-tool <job.json> --library <library.json> --library-id <id> --operation <operation-id> --role <role> --tool <library-tool-id> --output <schema5-job.json>\n      Bind a library tool's geometry to one assignment with copied provenance.\n  cam collection apply-machine <job.json> --profile <profile.json> --name <configuration-name> --output <schema5-job.json>\n      Copy a reusable configuration into the job's one applied machine snapshot.\n  cam collection set-mapping <job.json> --tool <job-tool-id> [--number <T>] [--length <H>] --output <schema5-job.json>\n      Set one job tool's mapping exactly; giving neither number removes the row.\n  cam collection resolve-profile <job.json> --output <profile.json> [--through <operation-id>]\n      Resolve the applied snapshot into the validated schema-2 profile for a scope.\n  cam collection knife-evidence <job.json> --output <new-directory> [--samples <n>] [--through <operation-id>]\n      Export through the applied machine configuration and publish the bounded independent knife-trace report.\n  cam collection export <job.json> --output <new-directory> [--through <operation-id>] [--layout one|sequential]\n      Retained export: plan once, prepare the ordered output and write every checked file with its manifest and report. Defaults to sequential files except for FluidNC M6 profiles. Use --layout one for sequence.ngc or sequence.nc. A multi-tool Grbl program requires FluidNC M6.\n";
 
 fn read(path: &Path, limit: usize) -> AppResult<String> {
     let file = fs::File::open(path)?;
@@ -45,8 +45,9 @@ fn parse_role(value: &str) -> AppResult<AssignmentRole> {
         "vbit" => Ok(AssignmentRole::Vbit),
         "milling" => Ok(AssignmentRole::Milling),
         "knife" => Ok(AssignmentRole::Knife),
+        "pen" => Ok(AssignmentRole::Pen),
         other => Err(format!(
-            "unknown assignment role {other:?}; expected endmill, vbit, milling or knife"
+            "unknown assignment role {other:?}; expected endmill, vbit, milling, knife or pen"
         )
         .into()),
     }
@@ -414,7 +415,11 @@ pub fn run(args: Vec<String>) -> AppResult<bool> {
         }
         "export" => {
             let output = output.ok_or("'collection export' requires --output (a directory)")?;
+            let job = load_job_value(&input)?;
             let layout = match layout.as_deref() {
+                None if job["machine_configuration"]["grbl_tool_change"] == "fluidnc_m6" => {
+                    OutputLayout::OneProgram
+                }
                 None | Some("sequential") => OutputLayout::SequentialFiles,
                 Some("one") => OutputLayout::OneProgram,
                 Some(other) => {
@@ -423,7 +428,6 @@ pub fn run(args: Vec<String>) -> AppResult<bool> {
                     );
                 }
             };
-            let job = load_job_value(&input)?;
             // One retained generation, one preparation: every written file
             // comes from the bundle's exact checked bytes.
             let mut runtime = Retained::new();
